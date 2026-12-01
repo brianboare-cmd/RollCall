@@ -1,0 +1,37 @@
+.app-header {
+  height: var(--rc-app-bar-height);
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 0 20px;
+  border-bottom: 1px solid var(--rc-border);
+  background: var(--rc-surface-body);
+  flex-shrink: 0;
+}
+
+.app-header-brand {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.brand-icon {
+  width: 18px;
+  height: 18px;
+  color: var(--rc-accent);
+}
+
+.brand-name {
+  font-weight: 600;
+  color: var(--rc-text-primary);
+  font-size: 16px;
+  letter-spacing: -0.01em;
+}
+
+.page-title {
+  font-size: 15px;
+  font-weight: 500;
+  color: var(--rc-text-primary);
+  margin-left: auto;
+  letter-spacing: -0.01em;
+}

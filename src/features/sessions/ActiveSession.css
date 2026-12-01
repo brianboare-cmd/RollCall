@@ -1,0 +1,110 @@
+/* ActiveSession page — locally scoped layout */
+.active-session-page {
+  position: relative;
+  min-width: 0;
+}
+
+.active-session-page .view-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  margin: 0 0 4px;
+  width: 100%;
+  box-sizing: border-box;
+}
+
+.active-session-page .view-heading {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 0;
+}
+
+.active-session-page .view-subtitle {
+  margin: 0;
+  color: #605e5c;
+  font-size: 14px;
+}
+
+.active-session-content {
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+  padding: 0 24px 24px 24px;
+}
+
+.qr-section {
+  display: flex;
+  justify-content: center;
+}
+
+.controls-section {
+  display: flex;
+  justify-content: center;
+  gap: 12px;
+}
+
+.controls-row {
+  display: flex;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.attendance-section,
+.checkins-section {
+  background: #faf9f8;
+  border: 1px solid #d2d2d2;
+  border-radius: 4px;
+  padding: 16px;
+  width: 100%;
+}
+
+.section-title {
+  font-size: 16px;
+  font-weight: 600;
+  color: #323130;
+  margin: 0 0 8px 0;
+}
+
+.section-subtitle {
+  font-size: 13px;
+  color: #605e5c;
+  margin: 0 0 12px 0;
+}
+
+.empty-attendance,
+.empty-checkins {
+  text-align: center;
+  padding: 32px 24px;
+}
+
+.data-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 14px;
+}
+
+.data-table th {
+  text-align: left;
+  font-weight: 600;
+  color: #605e5c;
+  padding: 8px 12px;
+  border-bottom: 1px solid #d2d2d2;
+  font-size: 12px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.data-table td {
+  padding: 10px 12px;
+  border-bottom: 1px solid #d2d2d2;
+  color: #323130;
+}
+
+.data-table tr:last-child td {
+  border-bottom: none;
+}
+
+.data-table tr:hover td {
+  background: #f3f2f1;
+}

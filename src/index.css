@@ -1,0 +1,441 @@
+/* RollCall design tokens — Windows 11 / Fluent inspired */
+/* Neutral white / light grey surfaces, dark charcoal typography,
+   restrained blue accent. No gradients, no decorative badges. */
+
+:root {
+  /* Surfaces */
+  --rc-surface-body: #ffffff;
+  --rc-surface-surface: #faf9f8;
+  --rc-surface-nav: #faf9f8;
+  --rc-surface-rail-hover: #f3f2f1;
+  --rc-surface-rail-pressed: #eae9e8;
+  --rc-surface-rail-active: #eef6fd;
+
+  /* Typography — Segoe UI Variable system font stack */
+  /* Windows 11 prioritises the installed Segoe UI Variable font; no font
+     files are downloaded or bundled (licensing respected). */
+  --rc-font-family:
+    "Segoe UI Variable",
+    "Segoe UI",
+    system-ui,
+    sans-serif;
+  --rc-font-family-mono: ui-monospace, Consolas, "Segoe UI Mono", monospace;
+
+  /* Variable font weights (300–700) */
+  --rc-font-weight-light: 300;
+  --rc-font-weight-regular: 400;
+  --rc-font-weight-medium: 500;
+  --rc-font-weight-semibold: 600;
+  --rc-font-weight-bold: 700;
+
+  /* Colour tokens */
+  --rc-text-primary: #323130;
+  --rc-text-secondary: #605e5c;
+  --rc-text-disabled: #a19f9d;
+  --rc-text-on-accent: #ffffff;
+
+  /* Borders */
+  --rc-border: #d2d2d2;
+  --rc-border-focus: #0078d4;
+
+  /* Accent (restrained blue) */
+  --rc-accent: #0078d4;
+  --rc-accent-hover: #106ebe;
+  --rc-accent-pressed: #005a9e;
+
+  /* Layout */
+  --rc-rail-width: 240px;
+  --rc-app-bar-height: 40px;
+  --rc-radius: 4px;
+
+  /* Base */
+  font-family: var(--rc-font-family);
+  font-size: 14px;
+  font-weight: var(--rc-font-weight-regular);
+  line-height: 1.5;
+  color: var(--rc-text-primary);
+  background-color: var(--rc-surface-body);
+
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+
+  /* Fluent 2 typography scale — size / weight / line-height tokens */
+  --rc-type-display-large: 32px / 40px var(--rc-font-weight-light);
+  --rc-type-display-medium: 28px / 36px var(--rc-font-weight-light);
+  --rc-type-display-small: 24px / 32px var(--rc-font-weight-light);
+
+  --rc-type-heading-large: 20px / 28px var(--rc-font-weight-semibold);
+  --rc-type-heading-medium: 18px / 24px var(--rc-font-weight-semibold);
+  --rc-type-heading-small: 16px / 20px var(--rc-font-weight-semibold);
+
+  --rc-type-body-large: 16px / 24px var(--rc-font-weight-regular);
+  --rc-type-body-medium: 14px / 20px var(--rc-font-weight-regular);
+  --rc-type-body-small: 12px / 16px var(--rc-font-weight-regular);
+
+  --rc-type-caption: 11px / 14px var(--rc-font-weight-regular);
+  --rc-type-overline: 10px / 12px var(--rc-font-weight-medium);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  color: var(--rc-text-primary);
+  background: var(--rc-surface-body);
+}
+
+#root {
+  height: 100vh;
+  width: 100vw;
+  background: var(--rc-surface-body);
+}
+
+a {
+  color: var(--rc-accent);
+  text-decoration: none;
+}
+
+a:hover {
+  text-decoration: underline;
+}
+
+button,
+input,
+select,
+textarea {
+  font: inherit;
+  color: inherit;
+}
+
+/* Typography utilities — apply the Fluent 2 scale consistently across pages */
+.type-display-large {
+  font: var(--rc-type-display-large);
+}
+.type-display-medium {
+  font: var(--rc-type-display-medium);
+}
+.type-display-small {
+  font: var(--rc-type-display-small);
+}
+.type-heading-large {
+  font: var(--rc-type-heading-large);
+}
+.type-heading-medium {
+  font: var(--rc-type-heading-medium);
+}
+.type-heading-small {
+  font: var(--rc-type-heading-small);
+}
+.type-body-large {
+  font: var(--rc-type-body-large);
+}
+.type-body-medium {
+  font: var(--rc-type-body-medium);
+}
+.type-body-small {
+  font: var(--rc-type-body-small);
+}
+.type-caption {
+  font: var(--rc-type-caption);
+}
+.type-overline {
+  font: var(--rc-type-overline);
+}
+
+/* Data table — neutral, no decorative styling */
+.data-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 14px;
+}
+
+.data-table th {
+  text-align: left;
+  font-weight: 600;
+  color: var(--rc-text-secondary);
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--rc-border);
+  font-size: 12px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.data-table td {
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--rc-border);
+  color: var(--rc-text-primary);
+}
+
+.data-table tr:last-child td {
+  border-bottom: none;
+}
+
+.data-table tr:hover td {
+  background: var(--rc-surface-surface);
+}
+
+/* Page section — consistent typography hierarchy and whitespace */
+.view {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+.view-header {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+
+.view-heading {
+  font: var(--rc-type-heading-large);
+  color: var(--rc-text-primary);
+  margin: 0;
+  letter-spacing: -0.02em;
+}
+
+.view-subtitle {
+  font: var(--rc-type-body-medium);
+  color: var(--rc-text-secondary);
+  margin: 0;
+}
+
+.view-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.muted {
+  font: var(--rc-type-body-small);
+  color: var(--rc-text-disabled);
+  margin: 0;
+}
+
+/* Dashboard layout — single column, sections stacked vertically */
+.dashboard-page {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+/* Statistics row — horizontal, equal widths, responsive */
+.stats-row {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 12px;
+}
+
+@media (max-width: 900px) {
+  .stats-row {
+    grid-template-columns: repeat(2, 1fr);
+  }
+}
+
+@media (max-width: 600px) {
+  .stats-row {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* Summary metrics card — compact, reduced height */
+.summary-card {
+  padding: 12px 16px;
+  background: var(--rc-surface-surface);
+  border-radius: var(--rc-radius);
+  border: 1px solid var(--rc-border);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-height: 80px;
+}
+
+.summary-card-content {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.summary-card-title {
+  font: var(--rc-type-caption);
+  color: var(--rc-text-secondary);
+  margin: 0;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.summary-card-value {
+  font: var(--rc-type-heading-medium);
+  color: var(--rc-text-primary);
+  margin: 0;
+  letter-spacing: -0.02em;
+}
+
+.summary-card-subtitle {
+  font: var(--rc-type-caption);
+  color: var(--rc-text-disabled);
+  margin: 0;
+}
+
+/* Section header */
+.section-header {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-bottom: 12px;
+}
+
+.section-title {
+  font: var(--rc-type-heading-small);
+  color: var(--rc-text-primary);
+  margin: 0;
+}
+
+.section-subtitle {
+  font: var(--rc-type-body-small);
+  color: var(--rc-text-secondary);
+  margin: 0;
+}
+
+/* Recent Sessions — full width */
+.recent-sessions {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+/* Quick Actions — horizontal row */
+.quick-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.quick-actions-row {
+  display: flex;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.quick-action-button {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 16px;
+  border: 1px solid var(--rc-border);
+  border-radius: var(--rc-radius);
+  background: var(--rc-surface-body);
+  color: var(--rc-text-primary);
+  font: inherit;
+  font-size: 14px;
+  font-weight: 500;
+  cursor: pointer;
+  text-align: left;
+  min-width: 0;
+  flex: 1;
+  transition: none;
+}
+
+.quick-action-button:hover {
+  border-color: var(--rc-accent);
+  background: var(--rc-surface-rail-hover);
+}
+
+.quick-action-button:focus-visible {
+  outline: 2px solid var(--rc-border-focus);
+  outline-offset: -2px;
+}
+
+.quick-action-icon {
+  width: 18px;
+  height: 18px;
+  flex-shrink: 0;
+  color: var(--rc-text-secondary);
+}
+
+.quick-action-button:hover .quick-action-icon {
+  color: var(--rc-accent);
+}
+
+.quick-action-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.quick-action-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--rc-text-primary);
+  margin: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.quick-action-description {
+  font-size: 12px;
+  color: var(--rc-text-secondary);
+  margin: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Session status — neutral, no colourful badges */
+.session-status {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--rc-text-secondary);
+}
+
+.session-status--completed {
+  color: var(--rc-text-secondary);
+}
+
+.session-status--in-progress {
+  color: var(--rc-text-secondary);
+}
+
+.session-status--scheduled {
+  color: var(--rc-text-secondary);
+}
+
+/* Empty state */
+.empty-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 40px 24px;
+  text-align: center;
+}
+
+.empty-state-title {
+  font: var(--rc-type-heading-small);
+  color: var(--rc-text-primary);
+  margin: 0 0 8px 0;
+}
+
+.empty-state-description {
+  font: var(--rc-type-body-medium);
+  color: var(--rc-text-secondary);
+  margin: 0;
+}
+
+/* Respect reduced motion — no excessive animations */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

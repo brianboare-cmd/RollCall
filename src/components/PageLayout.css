@@ -1,0 +1,23 @@
+.page-layout {
+  display: flex;
+  height: 100vh;
+  width: 100vw;
+  background: var(--rc-surface-body);
+  overflow: hidden;
+}
+
+.page-body {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.page-content {
+  flex: 1;
+  overflow-y: auto;
+  background: var(--rc-surface-body);
+  padding: 24px;
+  padding-bottom: 32px;
+}

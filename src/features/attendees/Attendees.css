@@ -1,0 +1,237 @@
+/* Attendees page — locally scoped layout */
+.attendees-page {
+  position: relative;
+  min-width: 0;
+}
+
+.attendees-page .rc-attendees-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  margin: 0 0 4px;
+  width: 100%;
+  box-sizing: border-box;
+}
+.attendees-page .rc-attendees-heading {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 0;
+}
+.attendees-page .rc-attendees-file-actions {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+  flex: 0 0 auto;
+}
+.attendees-page .rc-attendees-toolbar {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) max-content;
+  align-items: center;
+  gap: 12px 24px;
+  width: 100%;
+  margin: 0 0 16px;
+  box-sizing: border-box;
+}
+.attendees-page .rc-attendees-query {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: flex-start;
+  flex-wrap: wrap;
+  gap: 12px;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+}
+.attendees-page .rc-attendees-search {
+  width: 320px;
+  max-width: 100%;
+  min-width: 0;
+  flex: 0 1 320px;
+  box-sizing: border-box;
+  height: 32px;
+}
+.attendees-page .rc-attendees-search input {
+  min-width: 0;
+  width: 100%;
+  box-sizing: border-box;
+}
+.attendees-page select.rc-attendees-filter {
+  appearance: auto;
+  width: 150px;
+  max-width: 100%;
+  min-width: 0;
+  height: 32px;
+  flex: 0 0 auto;
+  box-sizing: border-box;
+  padding: 0 8px;
+  margin: 0;
+  font: inherit;
+  font-size: 14px;
+  color: var(--rc-text-primary, #242424);
+  background: var(--colorNeutralBackground1, #fff);
+  border: 1px solid var(--colorNeutralStroke1, #d1d1d1);
+  border-bottom-color: var(--colorNeutralStrokeAccessible, #616161);
+  border-radius: 4px;
+}
+.attendees-page select.rc-attendees-filter:focus-visible {
+  outline: 2px solid var(--colorBrandStroke1, #0078d4);
+  outline-offset: 2px;
+}
+.attendees-page .rc-attendees-add {
+  flex: 0 0 auto;
+  margin-left: 0;
+  justify-self: end;
+  align-self: center;
+  white-space: nowrap;
+}
+
+/* Table */
+.attendee-table-wrapper {
+  padding: 0 24px 24px 24px;
+  overflow-x: auto;
+}
+
+.attendees-table {
+  table-layout: fixed;
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.attendees-table th {
+  text-align: left;
+  font-weight: 600;
+  color: var(--rc-text-secondary);
+  padding: 10px 12px;
+  border-bottom: 2px solid var(--rc-border);
+  font-size: 12px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+}
+
+.attendees-table td {
+  padding: 12px;
+  border-bottom: 1px solid var(--rc-border);
+  color: var(--rc-text-primary);
+  font-size: 14px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.attendees-table tr:last-child td {
+  border-bottom: none;
+}
+
+.attendees-table tr:hover td {
+  background: var(--rc-surface-surface);
+}
+
+.col-name {
+  width: 20%;
+  white-space: nowrap;
+}
+
+.col-id {
+  width: 12%;
+  white-space: nowrap;
+}
+
+.col-email {
+  width: 24%;
+  white-space: normal;
+}
+
+.col-organisation {
+  width: 22%;
+  white-space: normal;
+}
+
+.col-date {
+  width: 14%;
+  white-space: nowrap;
+}
+
+.col-actions {
+  width: 8%;
+  white-space: nowrap;
+}
+
+.attendees-table td.col-email,
+.attendees-table td.col-organisation {
+  white-space: normal;
+}
+
+.name-cell {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.table-avatar-icon {
+  width: 16px;
+  height: 16px;
+  color: var(--rc-text-secondary);
+}
+
+.actions-cell {
+  display: flex;
+  gap: 6px;
+  justify-content: center;
+}
+
+.action-icon {
+  width: 16px;
+  height: 16px;
+  color: var(--rc-text-secondary);
+}
+
+/* Empty state */
+.empty-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 60px 24px;
+  text-align: center;
+}
+
+.empty-icon {
+  width: 48px;
+  height: 48px;
+  color: var(--rc-text-disabled);
+  margin-bottom: 16px;
+}
+
+.empty-state-title {
+  font: var(--rc-type-heading-small);
+  color: var(--rc-text-primary);
+  margin: 0 0 8px 0;
+}
+
+.empty-state-description {
+  font: var(--rc-type-body-medium);
+  color: var(--rc-text-secondary);
+  margin: 0;
+}
+
+/* Pagination */
+.pagination {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 0 24px 24px 24px;
+}
+
+.pagination-info {
+  font-size: 13px;
+  color: var(--rc-text-secondary);
+}
+
+.pagination-controls {
+  display: flex;
+  gap: 8px;
+}
+
