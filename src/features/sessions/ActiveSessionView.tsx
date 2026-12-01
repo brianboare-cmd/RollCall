@@ -1,9 +1,9 @@
 /**
- * ActiveSessionView — Dedicated active session interface for Phase 1 QR attendance.
+ * ActiveSessionView — Dedicated active session interface for RollCall.
  *
  * Accessible from the Sessions view when a session is In Progress.
  * Displays session info, QR code, countdown, pause/resume/end controls,
- * and attendance overview (empty until mobile verification is implemented).
+ * and live attendance overview with real-time check-in data.
  */
 
 import {
@@ -22,8 +22,16 @@ import {
   type QrChallengeResponse,
   type QrChallengeExpiryResponse,
 } from "./lib/qrService";
+import {
+  getSessionAttendanceStats,
+  getSessionRecentCheckins,
+  getSessionNotCheckedIn,
+  type SessionAttendanceStats,
+  type AttendanceRecord,
+  type NotCheckedInAttendee,
+} from "./lib/attendanceService";
 import type { Session as SessionModel } from "./lib/sessionModel";
-import type { Attendee } from "../attendees/lib/attendeeModel";
+import { listen } from "@tauri-apps/api/event";
 import "./ActiveSession.css";
 
 interface ActiveSessionViewProps {
@@ -38,7 +46,9 @@ export default function ActiveSessionView({
   const [session, setSession] = useState<SessionModel | null>(null);
   const [challenge, setChallenge] = useState<QrChallengeResponse | null>(null);
   const [expiry, setExpiry] = useState<QrChallengeExpiryResponse | null>(null);
-  const [eligibleAttendees, setEligibleAttendees] = useState<Attendee[]>([]);
+  const [attendanceStats, setAttendanceStats] = useState<SessionAttendanceStats | null>(null);
+  const [recentCheckins, setRecentCheckins] = useState<AttendanceRecord[]>([]);
+  const [notCheckedIn, setNotCheckedIn] = useState<NotCheckedInAttendee[]>([]);
   const [mode, setMode] = useState<"standard" | "fullscreen">("standard");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -75,54 +85,65 @@ export default function ActiveSessionView({
     }
   }, [session]);
 
-  const loadEligibleAttendees = useCallback(async () => {
+  const loadAttendanceStats = useCallback(async () => {
     if (!session) return;
     try {
-      // Use the existing session service to get eligible attendees
-      const { getSessionAttendees } = await import("./lib/sessionService");
-      const attendees = await getSessionAttendees(session.id);
-      setEligibleAttendees(
-        attendees.map((a) => ({
-          id: a.id,
-          attendeeCode: a.attendeeCode,
-          fullName: a.fullName,
-          email: a.email,
-          phone: a.phone,
-          organisation: a.organisation,
-          department: a.department,
-          status: a.status as "Active" | "Inactive",
-          registrationDate: a.registrationDate,
-          createdAt: "",
-          updatedAt: null,
-        }))
-      );
+      const [stats, checkins, notCheckedIn] = await Promise.all([
+        getSessionAttendanceStats(session.id),
+        getSessionRecentCheckins(session.id, 10),
+        getSessionNotCheckedIn(session.id),
+      ]);
+      setAttendanceStats(stats);
+      setRecentCheckins(checkins);
+      setNotCheckedIn(notCheckedIn);
     } catch (err) {
-      // Non-fatal: attendance overview will show empty state
-      console.warn("Failed to load eligible attendees:", err);
+      console.warn("Failed to load attendance data:", err);
     }
   }, [session]);
 
-  useEffect(() => {
-    loadSession();
-    loadChallenge();
-    loadEligibleAttendees();
+  const loadAllData = useCallback(async () => {
+    await loadSession();
+    if (session) {
+      await loadChallenge();
+      await loadAttendanceStats();
+    }
+  }, [session, loadSession, loadChallenge, loadAttendanceStats]);
 
-    // Poll for challenge expiry updates every 5 seconds
+  // Listen for attendance-recorded Tauri events for real-time updates
+  useEffect(() => {
+    const unlisten = listen("attendance-recorded", (event) => {
+      const payload = event.payload as { session_id?: string };
+      if (payload.session_id === sessionId) {
+        loadAttendanceStats();
+      }
+    });
+
+    return () => {
+      unlisten.then(() => {
+        // Listener unsubscribed
+      });
+    };
+  }, [sessionId, loadAttendanceStats]);
+
+  useEffect(() => {
+    loadAllData();
+
+    // Poll for challenge expiry and attendance updates every 5 seconds
     const interval = setInterval(() => {
       loadChallenge();
+      loadAttendanceStats();
     }, 5000);
     setPollInterval(interval);
 
     return () => {
       if (pollInterval) clearInterval(pollInterval);
     };
-  }, [loadSession, loadChallenge, loadEligibleAttendees, pollInterval]);
+  }, [loadAllData, loadChallenge, loadAttendanceStats, pollInterval]);
 
   const handlePause = useCallback(async () => {
     if (!session) return;
     try {
       await invalidateQrChallenge(session.id);
-      // Change session status to Paused via existing service
       const { changeSessionStatus } = await import("./lib/sessionService");
       await changeSessionStatus(session.id, "Paused");
       setError(null);
@@ -137,7 +158,6 @@ export default function ActiveSessionView({
     try {
       const { changeSessionStatus } = await import("./lib/sessionService");
       await changeSessionStatus(session.id, "In Progress");
-      // Fresh challenge will be generated on next poll
       setError(null);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to resume session");
@@ -216,6 +236,7 @@ export default function ActiveSessionView({
 
   const secondsRemaining = expiry?.seconds_remaining ?? 0;
   const isExpired = expiry?.is_expired ?? true;
+  const stats = attendanceStats;
 
   return (
     <div className="view active-session active-session-page">
@@ -298,16 +319,72 @@ export default function ActiveSessionView({
         {/* Attendance Overview Section */}
         <div className="attendance-section">
           <h2 className="section-title">Attendance Overview</h2>
-          <p className="section-subtitle">
-            Eligible attendees for this session.
-          </p>
-          {eligibleAttendees.length === 0 ? (
-            <div className="empty-attendance">
+          {stats ? (
+            <div className="attendance-stats">
+              <div className="stat-card">
+                <div className="stat-value">{stats.expected}</div>
+                <div className="stat-label">Expected</div>
+              </div>
+              <div className="stat-card">
+                <div className="stat-value">{stats.present}</div>
+                <div className="stat-label">Present</div>
+              </div>
+              <div className="stat-card">
+                <div className="stat-value">{stats.absent}</div>
+                <div className="stat-label">Not Checked In</div>
+              </div>
+              <div className="stat-card">
+                <div className="stat-value">{stats.rate.toFixed(1)}%</div>
+                <div className="stat-label">Attendance Rate</div>
+              </div>
+            </div>
+          ) : (
+            <div className="empty-state">
               <p style={{ color: "#605e5c", fontSize: 14 }}>
-                No eligible attendees assigned yet.
+                Loading attendance data…
+              </p>
+            </div>
+          )}
+
+          {stats && stats.expected > 0 && (
+            <div className="not-checked-in">
+              <h3 className="subsection-title">Not Yet Checked In</h3>
+              {notCheckedIn.length === 0 ? (
+                <p style={{ color: "#605e5c", fontSize: 14 }}>
+                  All eligible attendees have checked in.
+                </p>
+              ) : (
+                <table className="data-table">
+                  <thead>
+                    <tr>
+                      <th>Attendee</th>
+                      <th>ID</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {notCheckedIn.map((a) => (
+                      <tr key={a.id}>
+                        <td>{a.fullName}</td>
+                        <td>{a.attendeeCode}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* Recent Check-ins Section */}
+        <div className="checkins-section">
+          <h2 className="section-title">Recent Check-ins</h2>
+          {recentCheckins.length === 0 ? (
+            <div className="empty-checkins">
+              <p style={{ color: "#605e5c", fontSize: 14 }}>
+                No check-ins recorded yet.
               </p>
               <p style={{ color: "#605e5c", fontSize: 12, marginTop: 8 }}>
-                Attendee check-in will be available when mobile verification is implemented.
+                Check-in records will appear when attendees verify via the QR challenge.
               </p>
             </div>
           ) : (
@@ -315,37 +392,19 @@ export default function ActiveSessionView({
               <thead>
                 <tr>
                   <th>Attendee</th>
-                  <th>ID</th>
-                  <th>Status</th>
+                  <th>Check-in Time</th>
                 </tr>
               </thead>
               <tbody>
-                {eligibleAttendees.map((a) => (
-                  <tr key={a.id}>
-                    <td>{a.fullName}</td>
-                    <td>{a.attendeeCode}</td>
-                    <td>{a.status}</td>
+                {recentCheckins.map((record) => (
+                  <tr key={record.id}>
+                    <td>{record.attendeeId}</td>
+                    <td>{new Date(record.checkedInAt).toLocaleTimeString()}</td>
                   </tr>
                 ))}
               </tbody>
             </table>
           )}
-        </div>
-
-        {/* Recent Check-ins Section (empty until mobile verification) */}
-        <div className="checkins-section">
-          <h2 className="section-title">Recent Check-ins</h2>
-          <p className="section-subtitle">
-            Check-in history for this session.
-          </p>
-          <div className="empty-checkins">
-            <p style={{ color: "#605e5c", fontSize: 14 }}>
-              No check-ins recorded yet.
-            </p>
-            <p style={{ color: "#605e5c", fontSize: 12, marginTop: 8 }}>
-              Check-in records will appear when attendees verify via the QR challenge.
-            </p>
-          </div>
         </div>
       </div>
     </div>

@@ -29,8 +29,10 @@ use crate::database::schema::init_schema;
 use crate::database::workstation_identity::{
     load_or_create_identity, persist_identity_metadata, WorkstationIdentityPublic,
 };
+use chrono::Utc;
 use serde::{Deserialize, Serialize};
-use tauri::AppHandle;
+use serde_json;
+use tauri::{AppHandle, Emitter};
 
 /// Command: returns database status information as a structured object.
 #[tauri::command]
@@ -400,7 +402,80 @@ fn record_attendance_cmd(
         hmac_secret: &hmac_secret,
     };
 
-    record_attendance_verified(&mut conn, &vcontext, &request_id)
+    let result = record_attendance_verified(&mut conn, &vcontext, &request_id)?;
+
+    // Emit a Tauri event only after a successful database commit,
+    // so frontend listeners can refresh attendance displays.
+    if let AttendanceRecordResult::Recorded { attendee_id, .. } = &result {
+        let _ = app_handle.emit("attendance-recorded", serde_json::json!({
+            "session_id": context.session_id,
+            "attendee_id": attendee_id,
+            "timestamp": Utc::now().to_rfc3339(),
+        }));
+    }
+
+    Ok(result)
+}
+
+// ============================================================================
+// Attendance Retrieval Commands (Step 14)
+// ============================================================================
+
+/// Command: get attendance records for a session.
+#[tauri::command]
+fn get_session_attendance_records(
+    app_handle: AppHandle,
+    session_id: String,
+) -> Result<Vec<crate::database::models::AttendanceRecord>, String> {
+    let mut repo = SessionRepository::new(&app_handle).map_err(|e| e.to_string())?;
+    repo.get_attendance_records_by_session(&session_id)
+        .map_err(|e| e.to_string())
+}
+
+/// Command: get attendance records for an attendee.
+#[tauri::command]
+fn get_attendee_attendance_records(
+    app_handle: AppHandle,
+    attendee_id: String,
+) -> Result<Vec<crate::database::models::AttendanceRecord>, String> {
+    let mut repo = SessionRepository::new(&app_handle).map_err(|e| e.to_string())?;
+    repo.get_attendance_records_by_attendee(&attendee_id)
+        .map_err(|e| e.to_string())
+}
+
+/// Command: get attendance statistics for a session.
+/// Returns (expected, present, absent, rate).
+#[tauri::command]
+fn get_session_attendance_stats(
+    app_handle: AppHandle,
+    session_id: String,
+) -> Result<(i64, i64, i64, f64), String> {
+    let mut repo = SessionRepository::new(&app_handle).map_err(|e| e.to_string())?;
+    repo.get_session_attendance_stats(&session_id)
+        .map_err(|e| e.to_string())
+}
+
+/// Command: get recent check-ins for a session.
+#[tauri::command]
+fn get_session_recent_checkins(
+    app_handle: AppHandle,
+    session_id: String,
+    limit: i64,
+) -> Result<Vec<crate::database::models::AttendanceRecord>, String> {
+    let mut repo = SessionRepository::new(&app_handle).map_err(|e| e.to_string())?;
+    repo.get_recent_checkins(&session_id, limit)
+        .map_err(|e| e.to_string())
+}
+
+/// Command: get eligible attendees who have not checked in for a session.
+#[tauri::command]
+fn get_session_not_checked_in(
+    app_handle: AppHandle,
+    session_id: String,
+) -> Result<Vec<crate::database::models::Attendee>, String> {
+    let mut repo = SessionRepository::new(&app_handle).map_err(|e| e.to_string())?;
+    repo.get_eligible_not_checked_in(&session_id)
+        .map_err(|e| e.to_string())
 }
 
 // ============================================================================
@@ -473,7 +548,12 @@ pub fn run() {
             revoke_device_cmd,
             replace_device_cmd,
             verify_attendance_message_cmd,
-            record_attendance_cmd
+            record_attendance_cmd,
+            get_session_attendance_records,
+            get_attendee_attendance_records,
+            get_session_attendance_stats,
+            get_session_recent_checkins,
+            get_session_not_checked_in
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

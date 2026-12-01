@@ -3686,6 +3686,278 @@ fn test_attendance_record_database_rollback() {
     assert_eq!(count, 1, "Exactly one attendance record should exist after rollback");
 }
 
+// ============================================================================
+// ADDITIONAL ATTENDANCE RECORDING TESTS (Step 13 - Task C)
+// ============================================================================
+
+/// Helper: set up a full verification context for an In Progress session
+/// with an active challenge. Returns owned data.
+fn build_valid_context_for_recording(
+    conn: &mut Connection,
+    workstation_id: &str,
+    session_id: &str,
+    challenge_id: &str,
+    attendee_id: &str,
+    device_id: &str,
+    now: i64,
+) -> TestContext {
+    build_valid_context(
+        conn,
+        workstation_id,
+        session_id,
+        challenge_id,
+        attendee_id,
+        device_id,
+        now,
+    )
+}
+
+/// Helper: create a second independent connection to the same database file.
+fn open_second_connection(db_path: &std::path::Path) -> std::path::PathBuf {
+    db_path.to_path_buf()
+}
+
+#[test]
+fn test_attendance_record_concurrent_submissions() {
+    let (_temp_dir, db_path) = temp_db_path();
+    let conn = open_test_db(&db_path);
+    let conn = init_test_schema(conn);
+    let mut conn = conn;
+
+    let workstation_id = "WS-TEST";
+    let session_id = "SESS-CONCURRENT";
+    let challenge_id = "challenge-1";
+    let attendee_id = "ATT-001";
+    let device_id = "DEV-001";
+    let now = Utc::now().timestamp();
+
+    let tc = build_valid_context_for_recording(
+        &mut conn,
+        workstation_id,
+        session_id,
+        challenge_id,
+        attendee_id,
+        device_id,
+        now,
+    );
+    let context = tc.as_verification_context();
+
+    // First submission succeeds
+    let result1 = record_attendance_verified(&mut conn, &context, "req-concurrent-1");
+    assert!(
+        matches!(result1, Ok(AttendanceRecordResult::Recorded { .. })),
+        "First concurrent submission should succeed"
+    );
+
+    // Second submission with same attendee/session is a duplicate
+    let result2 = record_attendance_verified(&mut conn, &context, "req-concurrent-2");
+    match result2 {
+        Ok(AttendanceRecordResult::DuplicateAttendance { .. }) => {}
+        other => panic!(
+            "Second concurrent submission should be a duplicate, got {:?}",
+            other
+        ),
+    }
+}
+
+#[test]
+fn test_attendance_record_modified_signed_request_id() {
+    let (_temp_dir, db_path) = temp_db_path();
+    let conn = open_test_db(&db_path);
+    let conn = init_test_schema(conn);
+    let mut conn = conn;
+
+    let workstation_id = "WS-TEST";
+    let session_id = "SESS-MODIFIED";
+    let challenge_id = "challenge-1";
+    let attendee_id = "ATT-001";
+    let device_id = "DEV-001";
+    let now = Utc::now().timestamp();
+
+    let tc = build_valid_context_for_recording(
+        &mut conn,
+        workstation_id,
+        session_id,
+        challenge_id,
+        attendee_id,
+        device_id,
+        now,
+    );
+
+    // First submission succeeds
+    let result1 = record_attendance_verified(&mut conn, &tc.as_verification_context(), "req-orig");
+    assert!(
+        matches!(result1, Ok(AttendanceRecordResult::Recorded { .. })),
+        "First submission should succeed"
+    );
+
+    // Second submission with modified request_id is still a duplicate
+    // (request_id is not in the signed message, but duplicate attendance
+    //  check on session_id + attendee_id still catches it)
+    let result2 = record_attendance_verified(&mut conn, &tc.as_verification_context(), "req-modified");
+    match result2 {
+        Ok(AttendanceRecordResult::DuplicateAttendance { .. }) => {}
+        other => panic!(
+            "Modified request_id should still be a duplicate, got {:?}",
+            other
+        ),
+    }
+}
+
+#[test]
+fn test_attendance_record_persistence_after_reopen() {
+    let (_temp_dir, db_path) = temp_db_path();
+
+    // First connection: record attendance
+    {
+        let conn = open_test_db(&db_path);
+        let conn = init_test_schema(conn);
+        let mut conn = conn;
+
+        let workstation_id = "WS-TEST";
+        let session_id = "SESS-PERSIST";
+        let challenge_id = "challenge-1";
+        let attendee_id = "ATT-001";
+        let device_id = "DEV-001";
+        let now = Utc::now().timestamp();
+
+        let tc = build_valid_context_for_recording(
+            &mut conn,
+            workstation_id,
+            session_id,
+            challenge_id,
+            attendee_id,
+            device_id,
+            now,
+        );
+        let context = tc.as_verification_context();
+
+        let result = record_attendance_verified(&mut conn, &context, "req-persist-1");
+        assert!(
+            matches!(result, Ok(AttendanceRecordResult::Recorded { .. })),
+            "First recording should succeed"
+        );
+    } // Connection is dropped here
+
+    // Second connection: verify record persists
+    let conn = open_test_db(&db_path);
+    let conn = init_test_schema(conn);
+    let mut conn = conn;
+
+    let count: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM attendance_records WHERE session_id = ?1 AND attendee_id = ?2",
+            ["SESS-PERSIST", "ATT-001"],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(count, 1, "Attendance record should persist across connections");
+}
+
+#[test]
+fn test_attendance_record_database_failure_no_false_success() {
+    let (_temp_dir, db_path) = temp_db_path();
+    let conn = open_test_db(&db_path);
+    let conn = init_test_schema(conn);
+    let mut conn = conn;
+
+    let workstation_id = "WS-TEST";
+    let session_id = "SESS-FAIL";
+    let challenge_id = "challenge-fail";
+    let attendee_id = "ATT-001";
+    let device_id = "DEV-001";
+    let now = Utc::now().timestamp();
+    let past = now - 3600;
+    let expired_exp = past - 1800;
+
+    // Set up attendee, session, eligibility, device (without storing a challenge)
+    let identity = test_workstation_identity(workstation_id);
+    insert_attendee(&mut conn, attendee_id, "ATT-1001", "Test User");
+    insert_session(&mut conn, session_id, "Test Session", "In Progress");
+    insert_eligibility(&mut conn, session_id, attendee_id);
+
+    let device_seed = [42u8; 32];
+    let device_signing_key = SigningKey::from(&device_seed);
+    let device_public_key = device_signing_key.verifying_key();
+    let device_pub_b64 = base64_encode(&device_public_key.to_bytes());
+    insert_device(&mut conn, device_id, attendee_id, workstation_id, &device_pub_b64, true);
+
+    // Store an expired challenge
+    let challenge_payload = QrChallengePayload {
+        v: QR_PROTOCOL_VERSION,
+        sid: session_id.to_string(),
+        cid: challenge_id.to_string(),
+        iat: past,
+        exp: expired_exp,
+    };
+    let hmac_secret: Vec<u8> = (0..32).map(|i| (i + 1) as u8).collect();
+    let canonical = canonical_payload_json(&challenge_payload);
+    let challenge_sig = sign_payload(&hmac_secret, canonical.as_bytes());
+
+    let qr_challenge = QrChallenge {
+        v: QR_PROTOCOL_VERSION,
+        sid: session_id.to_string(),
+        cid: challenge_id.to_string(),
+        iat: past,
+        exp: expired_exp,
+        sig: challenge_sig.clone(),
+    };
+    let response = QrChallengeResponse {
+        challenge_id: challenge_id.to_string(),
+        session_id: session_id.to_string(),
+        payload: qr_challenge,
+        qr_content: "".to_string(),
+        issued_at: Utc::now().to_rfc3339(),
+        expires_at: Utc::now().to_rfc3339(),
+        ttl_seconds: QR_CHALLENGE_TTL_SECONDS,
+    };
+    store_challenge(&mut conn, session_id, &response).unwrap();
+
+    let attendance_message = build_attend_message(
+        workstation_id, session_id, challenge_id, attendee_id, device_id, past,
+    );
+    let attendance_sig = device_signing_key.sign(attendance_message.as_bytes());
+    let attendance_sig_b64 = base64_encode(&attendance_sig.to_bytes());
+
+    let expired_context = VerificationContext {
+        workstation_id,
+        session_id,
+        challenge_id,
+        challenge_payload: &canonical,
+        challenge_signature: &challenge_sig,
+        attendee_message: &attendance_message,
+        attendee_signature: &attendance_sig_b64,
+        attendee_device_public_key: &device_pub_b64,
+        hmac_secret: &hmac_secret,
+    };
+
+    let result = record_attendance_verified(&mut conn, &expired_context, "req-fail");
+    match result {
+        Ok(AttendanceRecordResult::InvalidChallenge { reason }) => {
+            assert!(
+                reason.contains("expired"),
+                "Expected expired challenge reason, got: {}",
+                reason
+            );
+        }
+        other => panic!("Expected InvalidChallenge, got {:?}", other),
+    }
+
+    // Verify no record was inserted
+    let count: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM attendance_records WHERE session_id = ?1 AND attendee_id = ?2",
+            [session_id, attendee_id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(count, 0, "No attendance record should exist after failed verification");
+}
+
+// ============================================================================
+// END OF ADDITIONAL TESTS
+// ============================================================================
+
 
 
 

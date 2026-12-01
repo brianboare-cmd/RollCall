@@ -420,4 +420,174 @@ impl SessionRepository {
     ) -> Result<QrChallengeInvalidationResponse, String> {
         invalidate_challenges_for_session(&mut self.conn, session_id)
     }
+
+    // ========================================================================
+    // Attendance Repository Methods (Step 14)
+    // ========================================================================
+
+    /// Get all attendance records for a session, ordered by check-in time descending.
+    pub fn get_attendance_records_by_session(
+        &mut self,
+        session_id: &str,
+    ) -> Result<Vec<crate::database::models::AttendanceRecord>, String> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, session_id, attendee_id, checked_in_at, checked_out_at, request_id
+             FROM attendance_records
+             WHERE session_id = ?1
+             ORDER BY checked_in_at DESC",
+        ).map_err(|e| e.to_string())?;
+
+        let rows = stmt.query_map([session_id], |row| {
+            Ok(crate::database::models::AttendanceRecord {
+                id: row.get(0)?,
+                session_id: row.get(1)?,
+                attendee_id: row.get(2)?,
+                checked_in_at: row.get(3)?,
+                checked_out_at: row.get(4)?,
+            })
+        }).map_err(|e| e.to_string())?;
+
+        let mut records = Vec::new();
+        for row in rows {
+            records.push(row.map_err(|e| e.to_string())?);
+        }
+        Ok(records)
+    }
+
+    /// Get all attendance records for an attendee, ordered by check-in time descending.
+    pub fn get_attendance_records_by_attendee(
+        &mut self,
+        attendee_id: &str,
+    ) -> Result<Vec<crate::database::models::AttendanceRecord>, String> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, session_id, attendee_id, checked_in_at, checked_out_at, request_id
+             FROM attendance_records
+             WHERE attendee_id = ?1
+             ORDER BY checked_in_at DESC",
+        ).map_err(|e| e.to_string())?;
+
+        let rows = stmt.query_map([attendee_id], |row| {
+            Ok(crate::database::models::AttendanceRecord {
+                id: row.get(0)?,
+                session_id: row.get(1)?,
+                attendee_id: row.get(2)?,
+                checked_in_at: row.get(3)?,
+                checked_out_at: row.get(4)?,
+            })
+        }).map_err(|e| e.to_string())?;
+
+        let mut records = Vec::new();
+        for row in rows {
+            records.push(row.map_err(|e| e.to_string())?);
+        }
+        Ok(records)
+    }
+
+    /// Get attendance statistics for a session.
+    ///
+    /// Returns (expected, present, absent, rate) where:
+    /// - expected: number of eligible attendees
+    /// - present: number of distinct attendees with valid attendance records
+    /// - absent: expected - present
+    /// - rate: present / expected * 100 (0.0 if expected is 0)
+    pub fn get_session_attendance_stats(
+        &mut self,
+        session_id: &str,
+    ) -> Result<(i64, i64, i64, f64), String> {
+        // Expected attendees from eligibility roster
+        let expected: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM session_eligibility WHERE session_id = ?1",
+            [session_id],
+            |row| row.get(0),
+        ).map_err(|e| e.to_string())?;
+
+        // Present attendees from distinct valid attendance records
+        let present: i64 = self.conn.query_row(
+            "SELECT COUNT(DISTINCT attendee_id) FROM attendance_records WHERE session_id = ?1",
+            [session_id],
+            |row| row.get(0),
+        ).map_err(|e| e.to_string())?;
+
+        let absent = expected - present;
+        let rate = if expected > 0 {
+            (present as f64 / expected as f64) * 100.0
+        } else {
+            0.0
+        };
+
+        Ok((expected, present, absent, rate))
+    }
+
+    /// Get recent check-ins for a session, ordered by check-in time descending.
+    pub fn get_recent_checkins(
+        &mut self,
+        session_id: &str,
+        limit: i64,
+    ) -> Result<Vec<crate::database::models::AttendanceRecord>, String> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, session_id, attendee_id, checked_in_at, checked_out_at, request_id
+             FROM attendance_records
+             WHERE session_id = ?1
+             ORDER BY checked_in_at DESC
+             LIMIT ?2",
+        ).map_err(|e| e.to_string())?;
+
+        let rows = stmt.query_map((session_id, limit), |row| {
+            Ok(crate::database::models::AttendanceRecord {
+                id: row.get(0)?,
+                session_id: row.get(1)?,
+                attendee_id: row.get(2)?,
+                checked_in_at: row.get(3)?,
+                checked_out_at: row.get(4)?,
+            })
+        }).map_err(|e| e.to_string())?;
+
+        let mut records = Vec::new();
+        for row in rows {
+            records.push(row.map_err(|e| e.to_string())?);
+        }
+        Ok(records)
+    }
+
+    /// Get eligible attendees who have not checked in for a session.
+    pub fn get_eligible_not_checked_in(
+        &mut self,
+        session_id: &str,
+    ) -> Result<Vec<crate::database::models::Attendee>, String> {
+        let mut stmt = self.conn.prepare(
+            "SELECT a.id, a.attendee_code, a.full_name, a.email, a.phone,
+                    a.organisation, a.department, a.status, a.registration_date,
+                    a.created_at, a.updated_at
+             FROM attendees a
+             INNER JOIN session_eligibility se ON se.attendee_id = a.id
+             WHERE se.session_id = ?1
+             AND NOT EXISTS (
+                 SELECT 1 FROM attendance_records ar
+                 WHERE ar.session_id = ?1 AND ar.attendee_id = a.id
+             )
+             ORDER BY a.attendee_code",
+        ).map_err(|e| e.to_string())?;
+
+        let rows = stmt.query_map([session_id], |row| {
+            Ok(crate::database::models::Attendee {
+                id: row.get(0)?,
+                attendee_code: row.get(1)?,
+                full_name: row.get(2)?,
+                email: row.get(3)?,
+                phone: row.get(4)?,
+                organisation: row.get(5)?,
+                department: row.get(6)?,
+                status: row.get(7)?,
+                registration_date: row.get(8)?,
+                created_at: row.get(9)?,
+                updated_at: row.get(10)?,
+            })
+        }).map_err(|e| e.to_string())?;
+
+        let mut attendees = Vec::new();
+        for row in rows {
+            attendees.push(row.map_err(|e| e.to_string())?);
+        }
+        Ok(attendees)
+    }
 }

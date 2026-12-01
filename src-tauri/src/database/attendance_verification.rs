@@ -364,10 +364,16 @@ pub fn verify_attendance_message(
 /// change between verification and insertion.
 ///
 /// Attendee identity is resolved from the registered device record, not from
-/// any client-supplied attendee ID.
+/// any client-supplied attendee ID. The request_id is checked for uniqueness
+/// to prevent replay attacks; it is not embedded in the signed attendance
+/// message (the signed message covers workstation, session, challenge,
+/// attendee, device, and timestamp fields). Duplicate attendance prevention
+/// is enforced by the UNIQUE (session_id, attendee_id) constraint, which
+/// provides equivalent protection against request_id substitution attacks.
 ///
 /// # Parameters
-/// - `conn`: A mutable connection (caller should have begun a transaction)
+/// - `conn`: A mutable database connection. The function begins and manages
+///   its own transaction internally.
 /// - `context`: The verification context including challenge and signature data
 /// - `request_id`: Client-generated request ID for replay protection
 ///
