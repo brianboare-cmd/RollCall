@@ -5,11 +5,13 @@
 //! features are built.
 
 mod database;
+#[cfg(target_os = "windows")]
+mod window_chrome;
 
 use crate::database::attendance_verification::{
-    record_attendance_verified, verify_attendance_message, AttendanceRecordResult,
-    VerificationContext,
+    record_attendance_verified, verify_attendance_message, AttendanceProof, AttendanceRecordResult,
 };
+use crate::database::phone_checkin::process_phone_checkin;
 use crate::database::connection::db_exists;
 use crate::database::connection::db_path;
 use crate::database::connection::open_db;
@@ -24,13 +26,15 @@ use crate::database::qr_challenge::{
 use crate::database::repository::{
     AttendeeRepository, CsvImportPreview, ImportSummary,
 };
-use crate::database::session_repository::SessionRepository;
+use crate::database::session_repository::{SessionRepository, SessionSetup};
+use crate::database::session_location::SessionLocation;
+use crate::database::transport_models::{AttendanceOutcome, AttendanceSubmissionRequest, AttendanceSubmissionResponse};
 use crate::database::schema::init_schema;
 use crate::database::workstation_identity::{
     load_or_create_identity, persist_identity_metadata, WorkstationIdentityPublic,
 };
 use chrono::Utc;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json;
 use tauri::{AppHandle, Emitter};
 
@@ -109,14 +113,17 @@ fn update_attendee(
 #[tauri::command]
 fn delete_attendee(app_handle: AppHandle, id: String) -> Result<(), String> {
     let mut repo = AttendeeRepository::new(&app_handle).map_err(|e| e.to_string())?;
-    repo.delete_attendee(&id).map_err(|e| e.to_string())
+    repo.delete_attendee(&id).map_err(|err| match err {
+        rusqlite::Error::InvalidQuery => "This attendee is part of a saved session. Set them to Inactive to keep the attendance history.".into(),
+        other => other.to_string(),
+    })
 }
 
 /// Command: list all sessions.
 #[tauri::command]
-fn list_sessions(app_handle: AppHandle) -> Result<Vec<crate::database::models::Session>, String> {
+fn list_sessions(app_handle: AppHandle, section_id: Option<String>) -> Result<Vec<crate::database::models::Session>, String> {
     let mut repo = SessionRepository::new(&app_handle).map_err(|e| e.to_string())?;
-    repo.list_sessions().map_err(|e| e.to_string())
+    repo.list_sessions_in_section(section_id.as_deref()).map_err(|e| e.to_string())
 }
 
 /// Command: get a single session by ID.
@@ -134,9 +141,14 @@ fn get_session(
 fn create_session(
     app_handle: AppHandle,
     session: crate::database::models::Session,
+    section_id: Option<String>,
+    setup: Option<SessionSetup>,
 ) -> Result<crate::database::models::Session, String> {
     let mut repo = SessionRepository::new(&app_handle).map_err(|e| e.to_string())?;
-    repo.create_session(&session).map_err(|e| e.to_string())
+    if let Some(setup) = setup {
+        return repo.save_with_setup(&session, section_id.as_deref(), false, &setup);
+    }
+    repo.create_session_in_section(&session, section_id.as_deref()).map_err(|e| e.to_string())
 }
 
 /// Command: update an existing session.
@@ -144,8 +156,12 @@ fn create_session(
 fn update_session(
     app_handle: AppHandle,
     session: crate::database::models::Session,
+    setup: Option<SessionSetup>,
 ) -> Result<crate::database::models::Session, String> {
     let mut repo = SessionRepository::new(&app_handle).map_err(|e| e.to_string())?;
+    if let Some(setup) = setup {
+        return repo.save_with_setup(&session, None, true, &setup);
+    }
     repo.update_session(&session).map_err(|e| e.to_string())
 }
 
@@ -191,9 +207,9 @@ fn set_session_attendees(
 
 /// Command: preview a CSV import without modifying the database.
 #[tauri::command]
-fn preview_csv_import(app_handle: AppHandle, file_path: String) -> Result<CsvImportPreview, String> {
+fn preview_csv_import(app_handle: AppHandle, file_path: String, section_id: Option<String>) -> Result<CsvImportPreview, String> {
     let mut repo = AttendeeRepository::new(&app_handle).map_err(|e| e.to_string())?;
-    repo.preview_csv_import(&file_path)
+    repo.preview_csv_import_in_section(&file_path, section_id.as_deref())
 }
 
 /// Command: confirm and execute a CSV import within a SQLite transaction.
@@ -203,9 +219,10 @@ fn confirm_csv_import(
     file_path: String,
     duplicate_handling: String,
     update_ids: Vec<String>,
+    section_id: Option<String>,
 ) -> Result<ImportSummary, String> {
     let mut repo = AttendeeRepository::new(&app_handle).map_err(|e| e.to_string())?;
-    repo.confirm_csv_import(&file_path, &duplicate_handling, &update_ids)
+    repo.confirm_csv_import_in_section(&file_path, &duplicate_handling, &update_ids, section_id.as_deref())
 }
 
 /// Command: export attendees to CSV format.
@@ -356,25 +373,13 @@ fn replace_device_cmd(
 #[tauri::command]
 fn verify_attendance_message_cmd(
     app_handle: AppHandle,
-    context: VerificationContextCmd,
+    context: AttendanceProof,
 ) -> Result<crate::database::attendance_verification::AttendanceVerificationResult, String> {
     let conn = open_db(&app_handle).map_err(|e| e.to_string())?;
     let identity = load_full_identity_for_cmd(&app_handle)?;
     let hmac_secret = load_qr_hmac_secret(&app_handle)?;
 
-    let vcontext = crate::database::attendance_verification::VerificationContext {
-        workstation_id: &identity.workstation_id,
-        session_id: &context.session_id,
-        challenge_id: &context.challenge_id,
-        challenge_payload: &context.challenge_payload,
-        challenge_signature: &context.challenge_signature,
-        attendee_message: &context.attendee_message,
-        attendee_signature: &context.attendee_signature,
-        attendee_device_public_key: &context.attendee_device_public_key,
-        hmac_secret: &hmac_secret,
-    };
-
-    verify_attendance_message(&conn, vcontext)
+    verify_attendance_message(&conn, context.context(&identity.workstation_id, &hmac_secret))
 }
 
 /// Command: record a verified attendance check-in atomically.
@@ -383,26 +388,14 @@ fn verify_attendance_message_cmd(
 #[tauri::command]
 fn record_attendance_cmd(
     app_handle: AppHandle,
-    context: VerificationContextCmd,
-    request_id: String,
+    context: AttendanceProof,
 ) -> Result<AttendanceRecordResult, String> {
     let mut conn = open_db(&app_handle).map_err(|e| e.to_string())?;
     let identity = load_full_identity_for_cmd(&app_handle)?;
     let hmac_secret = load_qr_hmac_secret(&app_handle)?;
 
-    let vcontext = VerificationContext {
-        workstation_id: &identity.workstation_id,
-        session_id: &context.session_id,
-        challenge_id: &context.challenge_id,
-        challenge_payload: &context.challenge_payload,
-        challenge_signature: &context.challenge_signature,
-        attendee_message: &context.attendee_message,
-        attendee_signature: &context.attendee_signature,
-        attendee_device_public_key: &context.attendee_device_public_key,
-        hmac_secret: &hmac_secret,
-    };
-
-    let result = record_attendance_verified(&mut conn, &vcontext, &request_id)?;
+    let vcontext = context.context(&identity.workstation_id, &hmac_secret);
+    let result = record_attendance_verified(&mut conn, &vcontext)?;
 
     // Emit a Tauri event only after a successful database commit,
     // so frontend listeners can refresh attendance displays.
@@ -417,9 +410,54 @@ fn record_attendance_cmd(
     Ok(result)
 }
 
+/// Workstation-local entry point for a decoded, signed phone submission.
+#[tauri::command]
+fn process_phone_checkin_cmd(app_handle: AppHandle, request: AttendanceSubmissionRequest) -> AttendanceSubmissionResponse {
+    let response = (|| {
+        let mut conn = open_db(&app_handle).map_err(|err| err.to_string())?;
+        let identity = load_full_identity_for_cmd(&app_handle)?;
+        let hmac_secret = load_qr_hmac_secret(&app_handle)?;
+        Ok::<_, String>(process_phone_checkin(&mut conn, &identity.workstation_id, &hmac_secret, &request))
+    })().unwrap_or_else(|_| AttendanceSubmissionResponse {
+        request_id: request.proof.request_id,
+        session_id: request.proof.session_id,
+        outcome: AttendanceOutcome::Unavailable,
+    });
+
+    if let AttendanceOutcome::Recorded { recorded_at } = &response.outcome {
+        let _ = app_handle.emit("attendance-recorded", serde_json::json!({
+            "session_id": response.session_id,
+            "timestamp": recorded_at,
+        }));
+    }
+    response
+}
+
 // ============================================================================
 // Attendance Retrieval Commands (Step 14)
 // ============================================================================
+
+/// Command: record an explicit check-in from the desktop operator window.
+#[tauri::command]
+fn record_manual_checkin(
+    app_handle: AppHandle,
+    window: tauri::WebviewWindow,
+    session_id: String,
+    attendee_id: String,
+) -> Result<bool, String> {
+    if window.label() != "main" {
+        return Err("Manual check-in is only available in the desktop operator window.".into());
+    }
+    let mut repo = SessionRepository::new(&app_handle).map_err(|err| err.to_string())?;
+    let added = repo.record_manual_checkin(&session_id, &attendee_id)?;
+    if added {
+        let _ = app_handle.emit("attendance-recorded", serde_json::json!({
+            "session_id": session_id,
+            "attendee_id": attendee_id,
+        }));
+    }
+    Ok(added)
+}
 
 /// Command: get attendance records for a session.
 #[tauri::command]
@@ -492,25 +530,15 @@ fn load_qr_hmac_secret(app_handle: &AppHandle) -> Result<Vec<u8>, String> {
     crate::database::qr_challenge::load_or_create_secret_key(app_handle)
 }
 
-/// Command context for attendance verification (serializable).
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct VerificationContextCmd {
-    pub session_id: String,
-    pub challenge_id: String,
-    pub challenge_payload: String,
-    pub challenge_signature: String,
-    pub attendee_message: String,
-    pub attendee_signature: String,
-    pub attendee_device_public_key: String,
-    pub request_id: String,
-}
-
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
+            #[cfg(target_os = "windows")]
+            window_chrome::install(app.handle());
+
             // Initialize the database schema on first launch.
             if let Err(e) = init_schema(app.handle()) {
                 eprintln!("Failed to initialize database schema: {}", e);
@@ -520,6 +548,12 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             database_status,
             list_attendees,
+            list_sections,
+            count_section_attendees,
+            save_section,
+            delete_section,
+            list_section_attendees,
+            register_section_attendee,
             get_attendee,
             create_attendee,
             update_attendee,
@@ -529,8 +563,10 @@ pub fn run() {
             create_session,
             update_session,
             change_session_status,
+            start_section_session,
             delete_session,
             get_session_attendees,
+            get_session_eligibility_selection,
             set_session_attendees,
             preview_csv_import,
             confirm_csv_import,
@@ -549,12 +585,165 @@ pub fn run() {
             replace_device_cmd,
             verify_attendance_message_cmd,
             record_attendance_cmd,
+            process_phone_checkin_cmd,
+            get_session_location,
+            save_session_location,
+            get_desktop_location,
             get_session_attendance_records,
             get_attendee_attendance_records,
             get_session_attendance_stats,
             get_session_recent_checkins,
+            record_manual_checkin,
             get_session_not_checked_in
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
+}
+
+#[tauri::command]
+fn get_session_location(
+    app_handle: AppHandle,
+    session_id: String,
+) -> Result<Option<SessionLocation>, String> {
+    let conn = open_db(&app_handle).map_err(|err| err.to_string())?;
+    SessionLocation::load(&conn, &session_id).map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+fn save_session_location(
+    app_handle: AppHandle,
+    session_id: String,
+    location: Option<SessionLocation>,
+) -> Result<(), String> {
+    let mut conn = open_db(&app_handle).map_err(|err| err.to_string())?;
+    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(|err| err.to_string())?;
+    SessionLocation::replace(&tx, &session_id, location.as_ref())?;
+    tx.commit().map_err(|err| err.to_string())
+}
+
+#[derive(Serialize)]
+struct DesktopLocation {
+    latitude: f64,
+    longitude: f64,
+    accuracy_meters: f64,
+}
+
+#[cfg(target_os = "windows")]
+#[tauri::command]
+async fn get_desktop_location(app_handle: AppHandle) -> Result<DesktopLocation, String> {
+    use windows::Devices::Geolocation::{GeolocationAccessStatus, Geolocator, PositionAccuracy};
+    use windows::Foundation::TimeSpan;
+
+    // Windows requires this permission request on the foreground UI thread.
+    let (sender, receiver) = std::sync::mpsc::sync_channel(1);
+    app_handle
+        .run_on_main_thread(move || {
+            let _ = sender.send(Geolocator::RequestAccessAsync());
+        })
+        .map_err(|err| err.to_string())?;
+
+    let request: windows_future::IAsyncOperation<GeolocationAccessStatus> =
+        tauri::async_runtime::spawn_blocking(move || receiver.recv())
+        .await
+        .map_err(|err| err.to_string())?
+        .map_err(|err| err.to_string())?
+        .map_err(|err| err.to_string())?;
+    if request.await.map_err(|err| err.to_string())? != GeolocationAccessStatus::Allowed {
+        return Err("Windows location access is unavailable. Enable location access in Windows Settings and try again.".into());
+    }
+
+    let locator = Geolocator::new().map_err(|err| err.to_string())?;
+    locator
+        .SetDesiredAccuracy(PositionAccuracy::High)
+        .map_err(|err| err.to_string())?;
+    let fix = locator
+        .GetGeopositionAsyncWithAgeAndTimeout(
+            TimeSpan { Duration: 0 },
+            TimeSpan {
+                Duration: 15 * 10_000_000,
+            },
+        )
+        .map_err(|err| err.to_string())?
+        .await
+        .map_err(|err| err.to_string())?;
+    let coordinates = fix.Coordinate().map_err(|err| err.to_string())?;
+    let point = coordinates
+        .Point()
+        .and_then(|point| point.Position())
+        .map_err(|err| err.to_string())?;
+    let accuracy_meters = coordinates.Accuracy().map_err(|err| err.to_string())?;
+    Ok(DesktopLocation {
+        latitude: point.Latitude,
+        longitude: point.Longitude,
+        accuracy_meters,
+    })
+}
+
+#[cfg(not(target_os = "windows"))]
+#[tauri::command]
+async fn get_desktop_location() -> Result<DesktopLocation, String> {
+    Err("Automatic desktop location is available on Windows. Enter the venue coordinates.".into())
+}
+
+#[tauri::command]
+fn list_sections(app_handle: AppHandle) -> Result<Vec<database::sections::Section>, String> {
+    let conn = open_db(&app_handle).map_err(|err| err.to_string())?;
+    database::sections::list(&conn).map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+fn count_section_attendees(app_handle: AppHandle) -> Result<i64, String> {
+    let conn = open_db(&app_handle).map_err(|err| err.to_string())?;
+    database::sections::count_unique_attendees(&conn).map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+fn save_section(app_handle: AppHandle, id: Option<String>, section: database::sections::SectionInput) -> Result<String, String> {
+    let conn = open_db(&app_handle).map_err(|err| err.to_string())?;
+    database::sections::save(&conn, id, section)
+}
+
+#[tauri::command]
+fn delete_section(app_handle: AppHandle, section_id: String) -> Result<(), String> {
+    let mut conn = open_db(&app_handle).map_err(|err| err.to_string())?;
+    database::sections::delete(&mut conn, &section_id)
+}
+
+#[tauri::command]
+fn list_section_attendees(app_handle: AppHandle, section_id: String) -> Result<Vec<database::sections::RosterEntry>, String> {
+    let conn = open_db(&app_handle).map_err(|err| err.to_string())?;
+    database::sections::roster(&conn, &section_id).map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+fn register_section_attendee(app_handle: AppHandle, section_id: String, mut attendee: database::models::Attendee) -> Result<database::models::Attendee, String> {
+    let mut repo = AttendeeRepository::new(&app_handle).map_err(|err| err.to_string())?;
+    if let Some(fields) = database::sections::registration_fields(&repo.conn, &section_id)
+        .map_err(|err| err.to_string())?
+    {
+        database::sections::apply_registration_fields(&mut attendee, &fields)?;
+    }
+    repo.create_attendee_in_section(&attendee, Some(&section_id)).map_err(|err| {
+        if matches!(err, rusqlite::Error::InvalidQuery) {
+            "Enter a name and an attendee ID that is not already in use.".into()
+        } else {
+            err.to_string()
+        }
+    })
+}
+
+#[tauri::command]
+fn start_section_session(
+    app_handle: AppHandle,
+    session_id: String,
+) -> Result<(), String> {
+    let mut repo = SessionRepository::new(&app_handle).map_err(|err| err.to_string())?;
+    repo.start_section_session(&session_id)
+}
+
+#[tauri::command]
+fn get_session_eligibility_selection(app_handle: AppHandle, session_id: String) -> Result<Option<Vec<String>>, String> {
+    let repo = SessionRepository::new(&app_handle).map_err(|err| err.to_string())?;
+    repo.get_session_eligibility_selection(&session_id).map_err(|err| err.to_string())
 }

@@ -1,9 +1,14 @@
 import { Button } from "@fluentui/react-components";
-import { EditRegular, DeleteRegular, PlayRegular, PauseRegular, CheckmarkRegular, ScanRegular } from "@fluentui/react-icons";
+import { EditRegular, DeleteRegular, DismissCircleRegular, PlayRegular, PauseRegular, CheckmarkRegular, PeopleRegular } from "@fluentui/react-icons";
 import { type Session, VALID_SESSION_TRANSITIONS } from "../lib/sessionModel";
+import { formatSessionDate } from "../lib/sessionList";
 
 interface SessionTableProps {
   sessions: Session[];
+  sectionNames: Record<string, { name: string }>;
+  checkinCounts: Record<string, number | null>;
+  filtering: boolean;
+  starting: boolean;
   onEdit: (session: Session) => void;
   onDelete: (session: Session) => void;
   onStart: (session: Session) => void;
@@ -11,7 +16,8 @@ interface SessionTableProps {
   onResume: (session: Session) => void;
   onComplete: (session: Session) => void;
   onCancel: (session: Session) => void;
-  onViewQr: (session: Session) => void;
+  onViewResults: (session: Session) => void;
+  onOpenAttendance: (session: Session) => void;
 }
 
 function getAvailableActions(session: Session): { label: string; action: "start" | "pause" | "resume" | "complete" | "cancel" }[] {
@@ -26,6 +32,10 @@ function hasAction(actions: { label: string; action: "start" | "pause" | "resume
 
 export default function SessionTable({
   sessions,
+  sectionNames,
+  checkinCounts,
+  filtering,
+  starting,
   onEdit,
   onDelete,
   onStart,
@@ -33,7 +43,8 @@ export default function SessionTable({
   onResume,
   onComplete,
   onCancel,
-  onViewQr,
+  onOpenAttendance,
+  onViewResults,
 }: SessionTableProps) {
   const hasSessions = sessions.length > 0;
 
@@ -43,7 +54,7 @@ export default function SessionTable({
         <div className="session-empty-state">
           <h2 className="session-empty-title">No sessions found</h2>
           <p className="session-empty-description">
-            Create your first attendance session to get started.
+            {filtering ? "Try a different date or start time." : "Create your first attendance session to get started."}
           </p>
         </div>
       ) : (
@@ -53,7 +64,7 @@ export default function SessionTable({
               <th className="col-name">Session name</th>
               <th className="col-date">Date</th>
               <th className="col-time">Start time</th>
-              <th className="col-status">Status</th>
+              <th className="col-checkins">Checked in</th>
               <th className="col-actions">Actions</th>
             </tr>
           </thead>
@@ -62,10 +73,16 @@ export default function SessionTable({
               const availableActions = getAvailableActions(session);
               return (
                 <tr key={session.id}>
-                  <td className="col-name">{session.name}</td>
-                  <td className="col-date">{session.date}</td>
-                  <td className="col-time">{session.startTime}</td>
-                  <td className="col-status">{session.status}</td>
+                  <td className="col-name">{session.status === "Completed"
+                    ? <button className="desktop-link" onClick={() => onViewResults(session)}>{session.name}</button>
+                    : session.status === "In Progress" || session.status === "Paused"
+                      ? <button className="desktop-link" onClick={() => onOpenAttendance(session)}>{session.name}</button>
+                      : session.name}
+                    {sectionNames[session.id] && <span className="session-section-name">{sectionNames[session.id].name}</span>}
+                  </td>
+                  <td className="col-date"><time dateTime={session.date}>{formatSessionDate(session.date)}</time></td>
+                  <td className="col-time">{session.startTime.slice(0, 5)}</td>
+                  <td className="col-checkins">{checkinCounts[session.id]?.toLocaleString() ?? "—"}</td>
                   <td className="col-actions">
                     <div className="session-actions-cell">
                       <Button
@@ -74,18 +91,19 @@ export default function SessionTable({
                         appearance="subtle"
                         onClick={() => onEdit(session)}
                       />
-                      {session.status === "In Progress" && (
+                      {(session.status === "In Progress" || session.status === "Paused") && (
                         <Button
-                          icon={<ScanRegular className="session-action-icon" />}
-                          title="View QR display"
+                          icon={<PeopleRegular className="session-action-icon" />}
+                          title="Open attendance"
                           appearance="subtle"
-                          onClick={() => onViewQr(session)}
+                          onClick={() => onOpenAttendance(session)}
                         />
                       )}
-{hasAction(availableActions, "start") && (
+                      {hasAction(availableActions, "start") && (
                       <Button
                         icon={<PlayRegular className="session-action-icon" />}
                         title="Start session"
+                        disabled={starting}
                         appearance="subtle"
                         onClick={() => onStart(session)}
                       />
@@ -116,7 +134,8 @@ export default function SessionTable({
                       )}
                       {hasAction(availableActions, "cancel") && (
                         <Button
-                          icon={<DeleteRegular className="session-action-icon" />}
+                          icon={<DismissCircleRegular className="session-action-icon" />}
+                          aria-label="Cancel session"
                           title="Cancel session"
                           appearance="subtle"
                           onClick={() => onCancel(session)}
@@ -124,6 +143,7 @@ export default function SessionTable({
                       )}
                       <Button
                         icon={<DeleteRegular className="session-action-icon" />}
+                        aria-label="Delete session"
                         title="Delete session"
                         appearance="subtle"
                         onClick={() => onDelete(session)}

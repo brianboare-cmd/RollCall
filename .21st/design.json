@@ -1,0 +1,205 @@
+{
+  "version": 1,
+  "project": {
+    "name": "rollcall-app",
+    "productType": "Windows desktop attendance",
+    "stack": [
+      "react",
+      "vite"
+    ]
+  },
+  "sources": {
+    "tokens": [
+      "src/index.css",
+      "src/app.css"
+    ],
+    "components": [],
+    "assets": [
+      "src/assets"
+    ],
+    "instructions": []
+  },
+  "design": {
+    "colorMode": "light and dark",
+    "colors": {
+      "--rc-text-primary": {
+        "value": "#242424",
+        "source": "src/index.css"
+      },
+      "--rc-text-secondary": {
+        "value": "#565656",
+        "source": "src/index.css"
+      },
+      "--rc-text-on-accent": {
+        "value": "#ffffff",
+        "source": "src/index.css"
+      },
+      "--rc-border": {
+        "value": "#d6d6d6",
+        "source": "src/index.css"
+      },
+      "--rc-border-focus": {
+        "value": "#0078d4",
+        "source": "src/index.css"
+      },
+      "--rc-accent": {
+        "value": "#006fbe",
+        "source": "src/index.css"
+      },
+      "--rc-accent-hover": {
+        "value": "#0063a9",
+        "source": "src/index.css"
+      },
+      "--rc-accent-pressed": {
+        "value": "#005a9e",
+        "source": "src/index.css"
+      }
+    },
+    "typography": {
+      "--rc-font-family": {
+        "value": "\"Segoe UI\", \"Segoe UI Variable Text\", system-ui, sans-serif",
+        "source": "src/index.css"
+      },
+      "--rc-font-family-mono": {
+        "value": "ui-monospace, Consolas, \"Segoe UI Mono\", monospace",
+        "source": "src/index.css"
+      },
+      "--rc-font-weight-light": {
+        "value": "300",
+        "source": "src/index.css"
+      },
+      "--rc-font-weight-regular": {
+        "value": "400",
+        "source": "src/index.css"
+      },
+      "--rc-font-weight-medium": {
+        "value": "500",
+        "source": "src/index.css"
+      },
+      "--rc-font-weight-semibold": {
+        "value": "600",
+        "source": "src/index.css"
+      },
+      "--rc-font-weight-bold": {
+        "value": "700",
+        "source": "src/index.css"
+      },
+      "--rc-text-disabled": {
+        "value": "#777777",
+        "source": "src/index.css"
+      },
+      "--rc-type-display-large": {
+        "value": "400 26px/34px var(--rc-font-display)",
+        "source": "src/index.css"
+      },
+      "--rc-type-display-medium": {
+        "value": "400 24px/32px var(--rc-font-display)",
+        "source": "src/index.css"
+      },
+      "--rc-type-display-small": {
+        "value": "400 22px/30px var(--rc-font-display)",
+        "source": "src/index.css"
+      },
+      "--rc-type-heading-large": {
+        "value": "600 18px/26px var(--rc-font-display)",
+        "source": "src/index.css"
+      },
+      "--rc-type-heading-medium": {
+        "value": "600 18px/26px var(--rc-font-family)",
+        "source": "src/index.css"
+      },
+      "--rc-type-heading-small": {
+        "value": "600 16px/22px var(--rc-font-family)",
+        "source": "src/index.css"
+      },
+      "--rc-type-body-large": {
+        "value": "400 16px/24px var(--rc-font-family)",
+        "source": "src/index.css"
+      },
+      "--rc-type-body-medium": {
+        "value": "400 15px/22px var(--rc-font-family)",
+        "source": "src/index.css"
+      },
+      "--rc-type-body-small": {
+        "value": "400 14px/20px var(--rc-font-family)",
+        "source": "src/index.css"
+      },
+      "--rc-type-caption": {
+        "value": "400 13px/18px var(--rc-font-family)",
+        "source": "src/index.css"
+      },
+      "--rc-type-overline": {
+        "value": "600 12px/16px var(--rc-font-family)",
+        "source": "src/index.css"
+      }
+    },
+    "spacing": {},
+    "radius": {
+      "--rc-radius": {
+        "value": "4px",
+        "source": "src/index.css"
+      }
+    },
+    "shadows": {},
+    "motion": {},
+    "density": "unknown"
+  },
+  "components": {
+    "installed": [],
+    "preferredPrimitives": [],
+    "patterns": []
+  },
+  "constraints": {
+    "must": [],
+    "avoid": []
+  },
+  "decisions": [
+    {
+      "decision": "Use the reference screenshots for the neutral off-white shell, Windows blue actions and dark charcoal text. Use section-first navigation.",
+      "reason": "Shared title bar, navigation and compact tables keep onboarding, section rosters and sessions consistent."
+    },
+    {
+      "decision": "Use a title bar sidebar toggle, a bold RollCall wordmark in the expanded navigation, and page icons in the collapsed rail.",
+      "reason": "Give the operator a direct way to collapse the sidebar and free space for desktop work."
+    },
+    {
+      "decision": "Use classic Segoe UI for both Fluent controls and RollCall views.",
+      "reason": "Use regular-weight page titles, comfortable body text and semibold emphasis for actions and selected items."
+    },
+    {
+      "decision": "Use the supplied Dashboard mockup as the layout reference: a wider insights column with a vertical attendance chart, a narrower action column, and a second row for sections and check-ins.",
+      "reason": "Give attendance history visual priority while keeping the operator's session and roster actions in view."
+    },
+    {
+      "decision": "Use the transparent radial mark from the Welcome artwork as RollCall's shared visual identity.",
+      "reason": "Use the same mark on first launch and in the Windows app icon."
+    },
+    {
+      "decision": "Offer light and dark modes and independent 18-color icon and highlight palettes in compact dropdown rows.",
+      "reason": "Keep appearance preferences local to each workstation and maintain contrast with a predefined palette."
+    }
+  ],
+  "evidence": [
+    {
+      "fact": "design.colorMode:light",
+      "source": "src/index.css, src/app.css"
+    },
+    {
+      "fact": "design.tokens",
+      "source": "src/app.css"
+    },
+    {
+      "fact": "design.tokens",
+      "source": "src/index.css"
+    },
+    {
+      "fact": "project.stack:react",
+      "source": "package.json"
+    },
+    {
+      "fact": "project.stack:vite",
+      "source": "package.json"
+    }
+  ],
+  "generatedAt": "2026-12-05T11:10:20.417Z"
+}

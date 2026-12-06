@@ -1,0 +1,54 @@
+.settings-page { width: min(100%, 840px); }
+.settings-page .desktop-heading { margin-bottom: 18px; }
+
+.settings-card {
+  background: var(--rc-surface-card);
+  border: 1px solid var(--rc-border-subtle);
+  border-radius: 8px;
+  padding: 17px 19px;
+  margin-bottom: 13px;
+}
+
+.settings-card header { margin-bottom: 12px; }
+.settings-card h2 { margin: 0; }
+
+.settings-appearance { padding: 0; }
+.settings-appearance > header { margin: 0; padding: 14px 18px; }
+.settings-appearance-row {
+  display: grid;
+  grid-template-columns: 20px minmax(0, 1fr) minmax(130px, 164px);
+  gap: 12px;
+  align-items: center;
+  min-height: 64px;
+  padding: 9px 18px;
+  border-top: 1px solid var(--rc-border-subtle);
+}
+.settings-row-icon { width: 18px; height: 18px; color: var(--rc-icon); }
+.settings-row-label > span { font-weight: 600; }
+.settings-row-label p { margin: 0; color: var(--rc-text-secondary); font: var(--rc-type-caption); }
+.settings-appearance .settings-select { min-width: 0; width: 100%; }
+.settings-color-value { display: inline-flex; align-items: center; gap: 9px; }
+.settings-swatch {
+  flex: none;
+  width: 13px;
+  height: 13px;
+  border-radius: 3px;
+  border: 1px solid color-mix(in srgb, currentColor 26%, transparent);
+}
+.settings-color-list.fui-Dropdown__listbox { max-height: min(300px, 46vh); overflow-y: auto; }
+.settings-color-list .fui-Option { min-height: 32px; }
+.settings-appearance-footer {
+  display: flex;
+  justify-content: flex-end;
+  padding: 8px 12px;
+  border-top: 1px solid var(--rc-border-subtle);
+}
+
+.settings-data { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 7px 18px; margin: 0; }
+.settings-data dt { color: var(--rc-text-secondary); }
+.settings-data dd { margin: 0; overflow-wrap: anywhere; }
+
+@media (forced-colors: active) {
+  .settings-swatch { forced-color-adjust: none; }
+}
+

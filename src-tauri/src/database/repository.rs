@@ -1,6 +1,7 @@
 use crate::database::connection::open_db;
 use crate::database::models::Attendee;
 use crate::database::models::new_id;
+use crate::database::sections::{self, RegistrationField};
 use rusqlite::Connection;
 use rusqlite::Result;
 use std::collections::HashSet;
@@ -108,6 +109,10 @@ impl AttendeeRepository {
 
     /// Create a new attendee. Generates a UUID and attendee code.
     pub fn create_attendee(&mut self, attendee: &Attendee) -> Result<Attendee> {
+        self.create_attendee_in_section(attendee, None)
+    }
+
+    pub fn create_attendee_in_section(&mut self, attendee: &Attendee, section: Option<&str>) -> Result<Attendee> {
         // Validate required fields
         if attendee.full_name.trim().is_empty() {
             return Err(rusqlite::Error::InvalidQuery);
@@ -131,7 +136,8 @@ impl AttendeeRepository {
         };
         let now = chrono::Utc::now().to_rfc3339();
 
-        self.conn.execute(
+        let tx = self.conn.transaction()?;
+        tx.execute(
             "INSERT INTO attendees (
                 id, attendee_code, full_name, email, phone, organisation,
                 department, status, registration_date, created_at, updated_at
@@ -150,6 +156,11 @@ impl AttendeeRepository {
                 now
             ],
         )?;
+
+        if let Some(section) = section {
+            tx.execute("INSERT INTO section_attendees VALUES (?1, ?2)", rusqlite::params![section, id])?;
+        }
+        tx.commit()?;
 
         Ok(Attendee {
             id,
@@ -214,48 +225,35 @@ impl AttendeeRepository {
         })
     }
 
-    /// Delete an attendee. Fails if the attendee has attendance records.
+    /// Protect both checked-in and absent attendees in saved session rosters.
     pub fn delete_attendee(&mut self, id: &str) -> Result<()> {
-        // Check if attendee has attendance records (foreign key RESTRICT will handle this,
-        // but we give a clearer error message)
-        let count: i64 = self.conn.query_row(
-            "SELECT COUNT(*) FROM attendance_records WHERE attendee_id = ?1",
-            [id],
-            |row| row.get(0),
+        let tx = self.conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let protected: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM attendance_records WHERE attendee_id = ?1)
+                OR EXISTS(SELECT 1 FROM session_eligibility se JOIN sessions s ON s.id = se.session_id
+                          WHERE se.attendee_id = ?1 AND s.status IN ('In Progress', 'Paused', 'Completed'))",
+            [id], |row| row.get(0),
         )?;
-
-        if count > 0 {
+        if protected {
             return Err(rusqlite::Error::InvalidQuery);
         }
-
-        self.conn.execute(
-            "DELETE FROM attendees WHERE id = ?1",
-            [id],
-        )?;
-
-        Ok(())
+        tx.execute("DELETE FROM attendees WHERE id = ?1", [id])?;
+        tx.commit()
     }
 
     /// Generate the next attendee code (e.g., ATT-1013) based on existing codes.
     fn generate_next_attendee_code(&mut self) -> Result<String> {
-        let max_code: Option<String> = self.conn.query_row(
-            "SELECT attendee_code FROM attendees WHERE attendee_code IS NOT NULL ORDER BY attendee_code DESC LIMIT 1",
-            [],
-            |row| row.get(0)
-        ).ok();
+        let next = Self::next_attendee_number(&self.conn)?;
+        Ok(format!("ATT-{next:04}"))
+    }
 
-        let next_num = match max_code {
-            Some(code) => {
-                if let Some(num_str) = code.strip_prefix("ATT-") {
-                    num_str.parse::<i32>().unwrap_or(0) + 1
-                } else {
-                    1001
-                }
-            }
-            None => 1001,
-        };
-
-        Ok(format!("ATT-{:04}", next_num))
+    fn next_attendee_number(conn: &Connection) -> Result<i64> {
+        conn.query_row(
+            "SELECT MAX(1000, COALESCE(MAX(CAST(SUBSTR(attendee_code, 5) AS INTEGER)), 0)) + 1
+             FROM attendees WHERE attendee_code GLOB 'ATT-[0-9]*'
+             AND SUBSTR(attendee_code, 5) NOT GLOB '*[^0-9]*'",
+            [], |row| row.get(0),
+        )
     }
 }
 
@@ -273,6 +271,25 @@ pub struct CsvAttendeeInput {
     pub organisation: Option<String>,
     pub department: Option<String>,
     pub status: Option<String>,
+}
+
+impl CsvAttendeeInput {
+    fn apply_registration_fields(&mut self, fields: &[RegistrationField]) -> std::result::Result<(), String> {
+        use RegistrationField::*;
+        sections::validate_registration(fields, |field| match field {
+            AttendeeId => self.attendee_id.as_deref().unwrap_or(""),
+            Email => self.email.as_deref().unwrap_or(""),
+            Phone => self.phone.as_deref().unwrap_or(""),
+            Organisation => self.organisation.as_deref().unwrap_or(""),
+            Department => self.department.as_deref().unwrap_or(""),
+        })?;
+        if !fields.contains(&AttendeeId) { self.attendee_id = None; }
+        if !fields.contains(&Email) { self.email = None; }
+        if !fields.contains(&Phone) { self.phone = None; }
+        if !fields.contains(&Organisation) { self.organisation = None; }
+        if !fields.contains(&Department) { self.department = None; }
+        Ok(())
+    }
 }
 
 /// A record that passed validation.
@@ -339,9 +356,9 @@ impl AttendeeRepository {
             full_name: get("full name"),
             attendee_id: get("attendee id"),
             email: get("email"),
-            phone: get("phone"),
-            organisation: get("organisation"),
-            department: get("department"),
+            phone: get("phone").or_else(|| get("phone number")).or_else(|| get("contact number")),
+            organisation: get("organisation").or_else(|| get("organization")),
+            department: get("department").or_else(|| get("department or group")),
             status: get("status"),
         }
     }
@@ -353,7 +370,12 @@ impl AttendeeRepository {
 
     /// Preview a CSV import without modifying the database.
     /// Reads the file, parses and validates all records, returns a preview.
-    pub fn preview_csv_import(&mut self, file_path: &str) -> Result<CsvImportPreview, String> {
+    pub fn preview_csv_import(&mut self, file_path: &str) -> std::result::Result<CsvImportPreview, String> {
+        self.preview_csv_import_in_section(file_path, None)
+    }
+
+    pub fn preview_csv_import_in_section(&mut self, file_path: &str, section: Option<&str>) -> std::result::Result<CsvImportPreview, String> {
+        let fields = section.map(|id| sections::registration_fields(&self.conn, id)).transpose().map_err(|err| err.to_string())?.flatten();
         let path = Path::new(file_path);
         let file = File::open(path).map_err(|e| format!("Failed to open file: {}", e))?;
         let mut content = String::new();
@@ -383,12 +405,20 @@ impl AttendeeRepository {
             total += 1;
             let row_number = row_index + 2;
 
-            let input = Self::map_row_to_input(&row, &header_map);
+            let mut input = Self::map_row_to_input(&row, &header_map);
             let mut errors = Vec::new();
+            if let Some(fields) = &fields {
+                if let Err(reason) = input.apply_registration_fields(fields) { errors.push(reason); }
+            }
 
             let full_name = input.full_name.as_deref().unwrap_or("").trim();
             if full_name.is_empty() {
                 errors.push("Full Name is required".to_string());
+            }
+
+            if !errors.is_empty() {
+                invalid_records.push(InvalidRecord { row_number, errors, raw_data: input });
+                continue;
             }
 
             let attendee_code_input = input.attendee_id.as_deref().unwrap_or("").trim();
@@ -443,23 +473,10 @@ impl AttendeeRepository {
                 }
             }
 
-            if !errors.is_empty() {
-                invalid_records.push(InvalidRecord {
-                    row_number,
-                    errors,
-                    raw_data: input,
-                });
-                continue;
-            }
-
-            let final_code = attendee_code.unwrap_or_else(|| {
-                self.generate_next_attendee_code().unwrap_or_else(|_| "ATT-1001".to_string())
-            });
-
             valid_records.push(ValidatedRecord {
                 row_number,
                 full_name: full_name.to_string(),
-                attendee_code: final_code,
+                attendee_code: attendee_code.unwrap_or_default(),
                 email,
                 phone: input.phone.clone(),
                 organisation: input.organisation.clone(),
@@ -487,6 +504,11 @@ impl AttendeeRepository {
         duplicate_handling: &str,
         update_ids: &[String],
     ) -> Result<ImportSummary, String> {
+        self.confirm_csv_import_in_section(file_path, duplicate_handling, update_ids, None)
+    }
+
+    pub fn confirm_csv_import_in_section(&mut self, file_path: &str, duplicate_handling: &str, update_ids: &[String], section: Option<&str>) -> Result<ImportSummary, String> {
+        let fields = section.map(|id| sections::registration_fields(&self.conn, id)).transpose().map_err(|err| err.to_string())?.flatten();
         let path = Path::new(file_path);
         let file = File::open(path).map_err(|e| format!("Failed to open file: {}", e))?;
         let mut content = String::new();
@@ -510,7 +532,7 @@ impl AttendeeRepository {
         enum ImportAction {
             Insert {
                 id: String,
-                attendee_code: String,
+                attendee_code: Option<String>,
                 full_name: String,
                 email: String,
                 phone: Option<String>,
@@ -547,7 +569,13 @@ impl AttendeeRepository {
             let row = result.map_err(|e| format!("CSV parse error at row {}: {}", row_index + 2, e))?;
             let row_number = row_index + 2;
 
-            let input = Self::map_row_to_input(&row, &header_map);
+            let mut input = Self::map_row_to_input(&row, &header_map);
+            if let Some(fields) = &fields {
+                if let Err(reason) = input.apply_registration_fields(fields) {
+                    actions.push(ImportAction::Error { row_number, reason });
+                    continue;
+                }
+            }
 
             let full_name = input.full_name.as_deref().unwrap_or("").trim();
             if full_name.is_empty() {
@@ -615,14 +643,9 @@ impl AttendeeRepository {
                 }
             }
 
-            // Generate attendee code if missing
-            let final_code = attendee_code.unwrap_or_else(|| {
-                self.generate_next_attendee_code().unwrap_or_else(|_| "ATT-1001".to_string())
-            });
-
             actions.push(ImportAction::Insert {
                 id: new_id(),
-                attendee_code: final_code,
+                attendee_code,
                 full_name: full_name.to_string(),
                 email,
                 phone: input.phone.clone(),
@@ -633,8 +656,16 @@ impl AttendeeRepository {
             });
         }
 
-        // ---- Pass 2: execute all actions inside a transaction ----
-        let tx = self.conn.transaction().map_err(|e| e.to_string())?;
+        // Allocate missing codes while holding the write lock and reserve all explicit CSV codes.
+        let tx = self.conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(|e| e.to_string())?;
+        if let Some(id) = section {
+            if sections::registration_fields(&tx, id).map_err(|err| err.to_string())? != fields {
+                return Err("The section registration fields changed. Preview the CSV again.".into());
+            }
+        }
+        let collects = |field| fields.as_ref().is_none_or(|configured| configured.contains(&field));
+        let mut next_code = Self::next_attendee_number(&tx).map_err(|e| e.to_string())?;
 
         for action in actions {
             match action {
@@ -649,6 +680,13 @@ impl AttendeeRepository {
                     status,
                     registration_date,
                 } => {
+                    let attendee_code = attendee_code.unwrap_or_else(|| loop {
+                        let candidate = format!("ATT-{next_code:04}");
+                        next_code += 1;
+                        if !seen_codes.contains(&candidate) {
+                            break candidate;
+                        }
+                    });
                     let now = chrono::Utc::now().to_rfc3339();
                     tx.execute(
                         "INSERT INTO attendees (
@@ -670,6 +708,9 @@ impl AttendeeRepository {
                         ],
                     )
                     .map_err(|e| format!("Database insert error: {}", e))?;
+                    if let Some(section) = section {
+                        tx.execute("INSERT INTO section_attendees VALUES (?1, ?2)", rusqlite::params![section, id]).map_err(|err| err.to_string())?;
+                    }
                     summary.imported += 1;
                     summary.details.push(format!("Imported attendee '{}'", full_name));
                 }
@@ -683,11 +724,22 @@ impl AttendeeRepository {
                     department,
                     status,
                 } => {
+                    if let Some(section) = section {
+                        let belongs: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM section_attendees WHERE section_id = ?1 AND attendee_id = ?2)", rusqlite::params![section, id], |r| r.get(0)).map_err(|err| err.to_string())?;
+                        if !belongs {
+                            summary.skipped += 1;
+                            summary.details.push(format!("Attendee ID {attendee_code} belongs to another roster."));
+                            continue;
+                        }
+                    }
                     let now = chrono::Utc::now().to_rfc3339();
                     tx.execute(
                         "UPDATE attendees SET
-                            full_name = ?1, email = ?2, phone = ?3, organisation = ?4,
-                            department = ?5, status = ?6, updated_at = ?7
+                            full_name = ?1, email = CASE WHEN ?9 THEN ?2 ELSE email END,
+                            phone = CASE WHEN ?10 THEN ?3 ELSE phone END,
+                            organisation = CASE WHEN ?11 THEN ?4 ELSE organisation END,
+                            department = CASE WHEN ?12 THEN ?5 ELSE department END,
+                            status = ?6, updated_at = ?7
                         WHERE id = ?8",
                         rusqlite::params![
                             full_name,
@@ -697,7 +749,11 @@ impl AttendeeRepository {
                             department,
                             status,
                             now,
-                            id
+                            id,
+                            collects(RegistrationField::Email),
+                            collects(RegistrationField::Phone),
+                            collects(RegistrationField::Organisation),
+                            collects(RegistrationField::Department)
                         ],
                     )
                     .map_err(|e| format!("Database update error: {}", e))?;

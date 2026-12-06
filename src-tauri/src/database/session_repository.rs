@@ -1,4 +1,4 @@
-use crate::database::connection::open_db;
+use crate::database::connection::{FromRow, open_db};
 use crate::database::models::Attendee;
 use crate::database::models::Session;
 use crate::database::models::new_id;
@@ -6,13 +6,22 @@ use crate::database::qr_challenge::{
     get_challenge_expiry, get_or_create_active_challenge, invalidate_challenges_for_session,
     QrChallengeExpiryResponse, QrChallengeInvalidationResponse, QrChallengeResponse,
 };
+use crate::database::session_location::SessionLocation;
 use rusqlite::Connection;
+use rusqlite::{OptionalExtension, TransactionBehavior};
 use rusqlite::Result;
+use serde::Deserialize;
 use tauri::AppHandle;
 
 /// Repository for attendance session database operations.
 pub struct SessionRepository {
     pub(crate) conn: Connection,
+}
+
+#[derive(Deserialize)]
+pub struct SessionSetup {
+    pub location: Option<SessionLocation>,
+    pub attendee_ids: Option<Vec<String>>,
 }
 
 impl SessionRepository {
@@ -28,25 +37,20 @@ impl SessionRepository {
 
     /// List all sessions, ordered by date and start_time descending.
     pub fn list_sessions(&mut self) -> Result<Vec<Session>> {
-        let mut stmt = self.conn.prepare(
-            "SELECT id, name, description, date, start_time, end_time, location,
-             status, created_at, updated_at
-             FROM sessions ORDER BY date DESC, start_time DESC",
-        )?;
+        self.list_sessions_in_section(None)
+    }
 
-        let rows = stmt.query_map([], |row| {
-            Ok(Session {
-                id: row.get(0)?,
-                name: row.get(1)?,
-                description: row.get(2)?,
-                date: row.get(3)?,
-                start_time: row.get(4)?,
-                end_time: row.get(5)?,
-                location: row.get(6)?,
-                status: row.get(7)?,
-                created_at: row.get(8)?,
-                updated_at: row.get(9)?,
-            })
+    pub fn list_sessions_in_section(&mut self, section: Option<&str>) -> Result<Vec<Session>> {
+        let sql = if section.is_some() {
+            "SELECT id, name, description, date, start_time, end_time, location, status, created_at, updated_at, expected_attendees
+             FROM sessions WHERE section_id = ?1 ORDER BY date DESC, start_time DESC"
+        } else {
+            "SELECT id, name, description, date, start_time, end_time, location, status, created_at, updated_at, expected_attendees
+             FROM sessions ORDER BY date DESC, start_time DESC"
+        };
+        let mut stmt = self.conn.prepare(sql)?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(section), |row| {
+            rusqlite::Row::from_row(row)
         })?;
 
         let mut sessions = Vec::new();
@@ -60,23 +64,12 @@ impl SessionRepository {
     pub fn get_session(&mut self, id: &str) -> Result<Option<Session>> {
         let mut stmt = self.conn.prepare(
             "SELECT id, name, description, date, start_time, end_time, location,
-             status, created_at, updated_at
+             status, created_at, updated_at, expected_attendees
              FROM sessions WHERE id = ?1",
         )?;
 
         let result = stmt.query_row([id], |row| {
-            Ok(Session {
-                id: row.get(0)?,
-                name: row.get(1)?,
-                description: row.get(2)?,
-                date: row.get(3)?,
-                start_time: row.get(4)?,
-                end_time: row.get(5)?,
-                location: row.get(6)?,
-                status: row.get(7)?,
-                created_at: row.get(8)?,
-                updated_at: row.get(9)?,
-            })
+            rusqlite::Row::from_row(row)
         });
 
         match result {
@@ -87,26 +80,28 @@ impl SessionRepository {
     }
 
     /// Check if a session with the given name already exists (excluding a given ID).
-    fn session_name_exists(&mut self, name: &str, exclude_id: Option<&str>) -> Result<bool> {
-        let (sql, params): (&str, Vec<String>) = match exclude_id {
-            Some(id) => (
-                "SELECT COUNT(*) FROM sessions WHERE name = ?1 AND id != ?2",
-                vec![name.to_string(), id.to_string()],
-            ),
-            None => (
-                "SELECT COUNT(*) FROM sessions WHERE name = ?1",
-                vec![name.to_string()],
-            ),
-        };
-
-        let mut stmt = self.conn.prepare(sql)?;
-        let params: Vec<&dyn rusqlite::ToSql> = params.iter().map(|s| s as &dyn rusqlite::ToSql).collect();
-        let count: i64 = stmt.query_row(params.as_slice(), |row| row.get(0))?;
-        Ok(count > 0)
+    fn session_name_exists(conn: &Connection, name: &str, exclude_id: Option<&str>, section: Option<&str>) -> Result<bool> {
+        conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sessions WHERE name = ?1
+              AND (?2 IS NULL OR id != ?2) AND section_id IS ?3)",
+            rusqlite::params![name, exclude_id, section],
+            |row| row.get(0),
+        )
     }
 
     /// Create a new session.
     pub fn create_session(&mut self, session: &Session) -> Result<Session> {
+        self.create_session_in_section(session, None)
+    }
+
+    pub fn create_session_in_section(&mut self, session: &Session, section: Option<&str>) -> Result<Session> {
+        let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let saved = Self::insert_session(&tx, session, section)?;
+        tx.commit()?;
+        Ok(saved)
+    }
+
+    fn insert_session(conn: &Connection, session: &Session, section: Option<&str>) -> Result<Session> {
         // Validate required fields
         if session.name.trim().is_empty() {
             return Err(rusqlite::Error::InvalidQuery);
@@ -119,7 +114,7 @@ impl SessionRepository {
         }
 
         // Check for duplicate session name
-        if self.session_name_exists(&session.name, None)? {
+        if Self::session_name_exists(conn, &session.name, None, section)? {
             return Err(rusqlite::Error::InvalidQuery);
         }
 
@@ -130,11 +125,11 @@ impl SessionRepository {
         };
         let now = chrono::Utc::now().to_rfc3339();
 
-        self.conn.execute(
+        conn.execute(
             "INSERT INTO sessions (
                 id, name, description, date, start_time, end_time,
-                location, status, created_at, updated_at
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                location, status, created_at, updated_at, expected_attendees
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
             rusqlite::params![
                 id,
                 session.name,
@@ -145,9 +140,15 @@ impl SessionRepository {
                 session.location,
                 session.status,
                 now.clone(),
-                now
+                now,
+                session.expected_attendees
             ],
         )?;
+
+        if let Some(section) = section {
+            conn.execute("UPDATE sessions SET section_id = ?1 WHERE id = ?2", rusqlite::params![section, id])?;
+            Self::replace_section_eligibility(conn, &id, section, None)?;
+        }
 
         Ok(Session {
             id,
@@ -157,6 +158,7 @@ impl SessionRepository {
             start_time: session.start_time.clone(),
             end_time: session.end_time.clone(),
             location: session.location.clone(),
+            expected_attendees: session.expected_attendees,
             status: session.status.clone(),
             created_at: now.clone(),
             updated_at: Some(now.clone()),
@@ -165,6 +167,13 @@ impl SessionRepository {
 
     /// Update an existing session. Preserves the internal ID.
     pub fn update_session(&mut self, session: &Session) -> Result<Session> {
+        let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let saved = Self::write_session_edit(&tx, session)?;
+        tx.commit()?;
+        Ok(saved)
+    }
+
+    fn write_session_edit(conn: &Connection, session: &Session) -> Result<Session> {
         // Validate required fields
         if session.name.trim().is_empty() {
             return Err(rusqlite::Error::InvalidQuery);
@@ -177,17 +186,20 @@ impl SessionRepository {
         }
 
         // Check for duplicate session name (excluding this session)
-        if self.session_name_exists(&session.name, Some(&session.id))? {
+        let section: Option<String> = conn.query_row(
+            "SELECT section_id FROM sessions WHERE id = ?1", [&session.id], |row| row.get(0),
+        )?;
+        if Self::session_name_exists(conn, &session.name, Some(&session.id), section.as_deref())? {
             return Err(rusqlite::Error::InvalidQuery);
         }
 
         let now = chrono::Utc::now().to_rfc3339();
 
-        self.conn.execute(
+        conn.execute(
             "UPDATE sessions SET
                 name = ?1, description = ?2, date = ?3,
                 start_time = ?4, end_time = ?5, location = ?6,
-                status = ?7, updated_at = ?8
+                status = ?7, updated_at = ?8, expected_attendees = ?10
             WHERE id = ?9",
             rusqlite::params![
                 session.name,
@@ -198,7 +210,8 @@ impl SessionRepository {
                 session.location,
                 session.status,
                 now,
-                session.id
+                session.id,
+                session.expected_attendees
             ],
         )?;
 
@@ -210,10 +223,42 @@ impl SessionRepository {
             start_time: session.start_time.clone(),
             end_time: session.end_time.clone(),
             location: session.location.clone(),
+            expected_attendees: session.expected_attendees,
             status: session.status.clone(),
             created_at: session.created_at.clone(),
             updated_at: Some(now.clone()),
         })
+    }
+
+    pub fn save_with_setup(
+        &mut self, session: &Session, section: Option<&str>, editing: bool, setup: &SessionSetup,
+    ) -> Result<Session, String> {
+        let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|err| err.to_string())?;
+        let saved = if editing {
+            let status: String = tx.query_row("SELECT status FROM sessions WHERE id = ?1", [&session.id], |row| row.get(0))
+                .map_err(|err| err.to_string())?;
+            if status != session.status {
+                return Err("The session status changed. Reopen Edit session to see the current settings.".into());
+            }
+            Self::write_session_edit(&tx, session)
+        } else {
+            Self::insert_session(&tx, session, section)
+        }.map_err(|err| err.to_string())?;
+
+        SessionLocation::replace(&tx, &saved.id, setup.location.as_ref())?;
+        if saved.status == "Scheduled" {
+            let section_id: Option<String> = tx.query_row(
+                "SELECT section_id FROM sessions WHERE id = ?1", [&saved.id], |row| row.get(0),
+            ).map_err(|err| err.to_string())?;
+            if let Some(section_id) = section_id {
+                Self::replace_section_eligibility(&tx, &saved.id, &section_id, setup.attendee_ids.as_deref())
+                    .map_err(|_| "An attendee is no longer active in this section. Reopen the session form.".to_owned())?;
+                tx.execute("UPDATE sessions SET eligibility_customized = ?2 WHERE id = ?1",
+                    rusqlite::params![saved.id, setup.attendee_ids.is_some()]).map_err(|err| err.to_string())?;
+            }
+        }
+        tx.commit().map_err(|err| err.to_string())?;
+        Ok(saved)
     }
 
     /// Delete a session. Fails if the session has attendance records.
@@ -278,6 +323,7 @@ impl SessionRepository {
             start_time: session.start_time.clone(),
             end_time: session.end_time.clone(),
             location: session.location.clone(),
+            expected_attendees: session.expected_attendees,
             status: new_status.to_string(),
             created_at: session.created_at.clone(),
             updated_at: Some(now.clone()),
@@ -323,6 +369,15 @@ impl SessionRepository {
     pub fn set_session_attendees(&mut self, session_id: &str, attendee_ids: &[String]) -> Result<()> {
         let tx = self.conn.transaction()?;
 
+        let frozen: bool = tx.query_row(
+            "SELECT section_id IS NOT NULL AND status != 'Scheduled' FROM sessions WHERE id = ?1",
+            [session_id],
+            |row| row.get(0),
+        )?;
+        if frozen {
+            return Err(rusqlite::Error::InvalidQuery);
+        }
+
         // Delete existing eligibility records
         tx.execute(
             "DELETE FROM session_eligibility WHERE session_id = ?1",
@@ -349,12 +404,76 @@ impl SessionRepository {
     // QR Challenge Methods
     // ========================================================================
 
+    pub fn get_session_eligibility_selection(&self, session_id: &str) -> Result<Option<Vec<String>>> {
+        let customized: bool = self.conn.query_row(
+            "SELECT eligibility_customized FROM sessions WHERE id = ?1", [session_id], |row| row.get(0),
+        )?;
+        if !customized {
+            return Ok(None);
+        }
+        let mut query = self.conn.prepare("SELECT attendee_id FROM session_eligibility WHERE session_id = ?1")?;
+        let ids = query.query_map([session_id], |row| row.get(0))?.collect::<Result<Vec<String>>>()?;
+        Ok(Some(ids))
+    }
+
+    fn replace_section_eligibility(
+        conn: &Connection, session_id: &str, section_id: &str, attendee_ids: Option<&[String]>,
+    ) -> Result<()> {
+        conn.execute("DELETE FROM session_eligibility WHERE session_id = ?1", [session_id])?;
+        if let Some(ids) = attendee_ids {
+            let mut insert = conn.prepare(
+                "INSERT INTO session_eligibility (session_id, attendee_id)
+                 SELECT ?1, a.id FROM section_attendees sa JOIN attendees a ON a.id = sa.attendee_id
+                 WHERE sa.section_id = ?2 AND a.id = ?3 AND a.status = 'Active'",
+            )?;
+            for attendee_id in ids {
+                if insert.execute(rusqlite::params![session_id, section_id, attendee_id])? == 0 {
+                    return Err(rusqlite::Error::InvalidQuery);
+                }
+            }
+        } else {
+            conn.execute(
+                "INSERT INTO session_eligibility (session_id, attendee_id)
+                 SELECT ?1, a.id FROM section_attendees sa JOIN attendees a ON a.id = sa.attendee_id
+                 WHERE sa.section_id = ?2 AND a.status = 'Active'",
+                rusqlite::params![session_id, section_id],
+            )?;
+        }
+        Ok(())
+    }
+
+    pub fn start_section_session(&mut self, session_id: &str) -> Result<(), String> {
+        let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|err| err.to_string())?;
+        let setup: Option<(String, bool)> = tx.query_row(
+            "SELECT section_id, eligibility_customized FROM sessions
+             WHERE id = ?1 AND status = 'Scheduled' AND section_id IS NOT NULL",
+            [session_id], |row| Ok((row.get(0)?, row.get(1)?)),
+        ).optional().map_err(|err| err.to_string())?;
+        let (section_id, customized) = setup.ok_or("This session is no longer scheduled.")?;
+        if customized {
+            tx.execute(
+                "DELETE FROM session_eligibility WHERE session_id = ?1 AND NOT EXISTS (
+                    SELECT 1 FROM section_attendees sa JOIN attendees a ON a.id = sa.attendee_id
+                    WHERE sa.section_id = ?2 AND sa.attendee_id = session_eligibility.attendee_id AND a.status = 'Active'
+                )",
+                rusqlite::params![session_id, section_id],
+            ).map_err(|err| err.to_string())?;
+        } else {
+            Self::replace_section_eligibility(&tx, session_id, &section_id, None).map_err(|err| err.to_string())?;
+        }
+        tx.execute(
+            "UPDATE sessions SET status = 'In Progress', updated_at = ?2 WHERE id = ?1",
+            rusqlite::params![session_id, chrono::Utc::now().to_rfc3339()],
+        ).map_err(|err| err.to_string())?;
+        tx.commit().map_err(|err| err.to_string())
+    }
+
     /// Get the currently active (In Progress) session, if any.
     /// Returns the most recently started In Progress session.
     pub fn get_active_session(&mut self) -> Result<Option<Session>> {
         let mut stmt = self.conn.prepare(
             "SELECT id, name, description, date, start_time, end_time, location,
-             status, created_at, updated_at
+             status, created_at, updated_at, expected_attendees
              FROM sessions
              WHERE status = ?1
              ORDER BY created_at DESC
@@ -362,18 +481,7 @@ impl SessionRepository {
         )?;
 
         let result = stmt.query_row(["In Progress"], |row| {
-            Ok(Session {
-                id: row.get(0)?,
-                name: row.get(1)?,
-                description: row.get(2)?,
-                date: row.get(3)?,
-                start_time: row.get(4)?,
-                end_time: row.get(5)?,
-                location: row.get(6)?,
-                status: row.get(7)?,
-                created_at: row.get(8)?,
-                updated_at: row.get(9)?,
-            })
+            rusqlite::Row::from_row(row)
         });
 
         match result {
@@ -425,26 +533,53 @@ impl SessionRepository {
     // Attendance Repository Methods (Step 14)
     // ========================================================================
 
+    /// Record an operator check-in against the frozen roster of a running section session.
+    /// A repeated click or concurrent verified check-in leaves the first record intact.
+    pub fn record_manual_checkin(
+        &mut self, session_id: &str, attendee_id: &str,
+    ) -> Result<bool, String> {
+        use rusqlite::TransactionBehavior;
+        let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|err| err.to_string())?;
+        let running: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sessions
+             WHERE id = ?1 AND section_id IS NOT NULL AND status = 'In Progress')",
+            [session_id], |row| row.get(0),
+        ).map_err(|err| err.to_string())?;
+        if !running {
+            return Err("Manual check-in is available only while this session is in progress.".into());
+        }
+        let eligible: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM session_eligibility WHERE session_id = ?1 AND attendee_id = ?2)",
+            [session_id, attendee_id], |row| row.get(0),
+        ).map_err(|err| err.to_string())?;
+        if !eligible {
+            return Err("This attendee is not on the saved eligibility list for this session.".into());
+        }
+        let added = tx.execute(
+            "INSERT INTO attendance_records (id, session_id, attendee_id, checked_in_at, source)
+             VALUES (?1, ?2, ?3, ?4, 'manual')
+             ON CONFLICT(session_id, attendee_id) DO NOTHING",
+            rusqlite::params![new_id(), session_id, attendee_id, chrono::Utc::now().to_rfc3339()],
+        ).map_err(|err| err.to_string())?;
+        tx.commit().map_err(|err| err.to_string())?;
+        Ok(added == 1)
+    }
+
     /// Get all attendance records for a session, ordered by check-in time descending.
     pub fn get_attendance_records_by_session(
         &mut self,
         session_id: &str,
     ) -> Result<Vec<crate::database::models::AttendanceRecord>, String> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, session_id, attendee_id, checked_in_at, checked_out_at, request_id
-             FROM attendance_records
-             WHERE session_id = ?1
-             ORDER BY checked_in_at DESC",
+            "SELECT ar.id, ar.session_id, ar.attendee_id, ar.checked_in_at, ar.checked_out_at, ar.source, a.full_name
+             FROM attendance_records ar JOIN attendees a ON a.id = ar.attendee_id
+             WHERE ar.session_id = ?1
+             ORDER BY ar.checked_in_at DESC",
         ).map_err(|e| e.to_string())?;
 
         let rows = stmt.query_map([session_id], |row| {
-            Ok(crate::database::models::AttendanceRecord {
-                id: row.get(0)?,
-                session_id: row.get(1)?,
-                attendee_id: row.get(2)?,
-                checked_in_at: row.get(3)?,
-                checked_out_at: row.get(4)?,
-            })
+            rusqlite::Row::from_row(row)
         }).map_err(|e| e.to_string())?;
 
         let mut records = Vec::new();
@@ -460,20 +595,14 @@ impl SessionRepository {
         attendee_id: &str,
     ) -> Result<Vec<crate::database::models::AttendanceRecord>, String> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, session_id, attendee_id, checked_in_at, checked_out_at, request_id
-             FROM attendance_records
-             WHERE attendee_id = ?1
-             ORDER BY checked_in_at DESC",
+            "SELECT ar.id, ar.session_id, ar.attendee_id, ar.checked_in_at, ar.checked_out_at, ar.source, a.full_name
+             FROM attendance_records ar JOIN attendees a ON a.id = ar.attendee_id
+             WHERE ar.attendee_id = ?1
+             ORDER BY ar.checked_in_at DESC",
         ).map_err(|e| e.to_string())?;
 
         let rows = stmt.query_map([attendee_id], |row| {
-            Ok(crate::database::models::AttendanceRecord {
-                id: row.get(0)?,
-                session_id: row.get(1)?,
-                attendee_id: row.get(2)?,
-                checked_in_at: row.get(3)?,
-                checked_out_at: row.get(4)?,
-            })
+            rusqlite::Row::from_row(row)
         }).map_err(|e| e.to_string())?;
 
         let mut records = Vec::new();
@@ -525,21 +654,15 @@ impl SessionRepository {
         limit: i64,
     ) -> Result<Vec<crate::database::models::AttendanceRecord>, String> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, session_id, attendee_id, checked_in_at, checked_out_at, request_id
-             FROM attendance_records
-             WHERE session_id = ?1
-             ORDER BY checked_in_at DESC
+            "SELECT ar.id, ar.session_id, ar.attendee_id, ar.checked_in_at, ar.checked_out_at, ar.source, a.full_name
+             FROM attendance_records ar JOIN attendees a ON a.id = ar.attendee_id
+             WHERE ar.session_id = ?1
+             ORDER BY ar.checked_in_at DESC
              LIMIT ?2",
         ).map_err(|e| e.to_string())?;
 
         let rows = stmt.query_map((session_id, limit), |row| {
-            Ok(crate::database::models::AttendanceRecord {
-                id: row.get(0)?,
-                session_id: row.get(1)?,
-                attendee_id: row.get(2)?,
-                checked_in_at: row.get(3)?,
-                checked_out_at: row.get(4)?,
-            })
+            rusqlite::Row::from_row(row)
         }).map_err(|e| e.to_string())?;
 
         let mut records = Vec::new();

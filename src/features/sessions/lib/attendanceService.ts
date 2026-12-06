@@ -21,6 +21,11 @@ import type {
 } from "./attendanceModel";
 import { mapDbSessionAttendanceStatsToStats } from "./attendanceModel";
 export type { AttendanceRecord, SessionAttendanceStats, NotCheckedInAttendee };
+export { attendanceSourceLabel } from "./attendanceModel";
+
+export function recordManualCheckin(sessionId: string, attendeeId: string) {
+  return invoke<boolean>("record_manual_checkin", { sessionId, attendeeId });
+}
 
 interface DbNotCheckedInRow {
   id: string;
@@ -72,7 +77,7 @@ export async function getSessionAttendanceRecords(
 ): Promise<AttendanceRecord[]> {
   const rows: DbAttendanceRecordRow[] = await invoke(
     "get_session_attendance_records",
-    { session_id: sessionId },
+    { sessionId },
   );
   return rows.map(mapDbAttendanceRecordToAttendanceRecord);
 }
@@ -85,7 +90,7 @@ export async function getAttendeeAttendanceRecords(
 ): Promise<AttendanceRecord[]> {
   const rows: DbAttendanceRecordRow[] = await invoke(
     "get_attendee_attendance_records",
-    { attendee_id: attendeeId },
+    { attendeeId },
   );
   return rows.map(mapDbAttendanceRecordToAttendanceRecord);
 }
@@ -100,7 +105,7 @@ export async function getSessionAttendanceStats(
 ): Promise<SessionAttendanceStats> {
   const row: DbSessionAttendanceStatsRow = await invoke(
     "get_session_attendance_stats",
-    { session_id: sessionId },
+    { sessionId },
   );
   return mapDbSessionAttendanceStatsToStats(row);
 }
@@ -114,7 +119,7 @@ export async function getSessionRecentCheckins(
 ): Promise<AttendanceRecord[]> {
   const rows: DbAttendanceRecordRow[] = await invoke(
     "get_session_recent_checkins",
-    { session_id: sessionId, limit },
+    { sessionId, limit },
   );
   return rows.map(mapDbAttendanceRecordToAttendanceRecord);
 }
@@ -127,7 +132,7 @@ export async function getSessionNotCheckedIn(
 ): Promise<NotCheckedInAttendee[]> {
   const rows: DbNotCheckedInRow[] = await invoke(
     "get_session_not_checked_in",
-    { session_id: sessionId },
+    { sessionId },
   );
   return rows.map(mapDbNotCheckedInToAttendee);
 }

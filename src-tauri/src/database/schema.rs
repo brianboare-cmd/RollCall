@@ -3,7 +3,7 @@ use rusqlite::Connection;
 use rusqlite::Result;
 
 /// Current schema version. Increment this whenever the schema changes.
-pub const SCHEMA_VERSION: i32 = 6;
+pub const SCHEMA_VERSION: i32 = 11;
 
 /// Initializes the database schema. Creates the database file and runs all
 /// pending migrations transactionally. Existing user data is preserved.
@@ -82,6 +82,25 @@ pub fn init_schema(app_handle: &tauri::AppHandle) -> Result<SchemaInfo> {
             "INSERT INTO schema_version (version, applied_at) VALUES (?1, ?2)",
             rusqlite::params![6, chrono::Utc::now().to_rfc3339()],
         )?;
+    }
+
+    if current_version < 7 {
+        apply_migration_007(&mut conn)?;
+    }
+
+    if current_version < 8 {
+        crate::database::sections::migrate(&mut conn)?;
+    }
+
+    if current_version < 9 {
+        apply_migration_009(&mut conn)?;
+    }
+
+    if current_version < 10 {
+        apply_migration_010(&mut conn)?;
+    }
+    if current_version < 11 {
+        apply_migration_011(&mut conn)?;
     }
 
     Ok(SchemaInfo {
@@ -378,4 +397,62 @@ pub(crate) fn apply_migration_006(conn: &mut Connection) -> Result<()> {
 
     tx.commit()?;
     Ok(())
+}
+
+pub(crate) fn apply_migration_007(conn: &mut Connection) -> Result<()> {
+    let tx = conn.transaction()?;
+    tx.execute_batch(
+        "CREATE TABLE session_locations (
+            session_id TEXT PRIMARY KEY NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+            latitude REAL NOT NULL CHECK (latitude BETWEEN -90 AND 90),
+            longitude REAL NOT NULL CHECK (longitude BETWEEN -180 AND 180),
+            radius_meters REAL NOT NULL CHECK (radius_meters > 0)
+        );",
+    )?;
+    tx.execute(
+        "INSERT INTO schema_version (version, applied_at) VALUES (7, ?1)",
+        [chrono::Utc::now().to_rfc3339()],
+    )?;
+    tx.commit()
+}
+
+pub(crate) fn apply_migration_009(conn: &mut Connection) -> Result<()> {
+    let tx = conn.transaction()?;
+    tx.execute_batch(
+        "ALTER TABLE attendance_records ADD COLUMN source TEXT NOT NULL DEFAULT 'legacy'
+         CHECK (source IN ('legacy', 'manual', 'verified'));
+         UPDATE attendance_records SET source = 'verified' WHERE request_id IS NOT NULL;",
+    )?;
+    tx.execute(
+        "INSERT INTO schema_version (version, applied_at) VALUES (9, ?1)",
+        [chrono::Utc::now().to_rfc3339()],
+    )?;
+    tx.commit()
+}
+
+pub(crate) fn apply_migration_010(conn: &mut Connection) -> Result<()> {
+    let tx = conn.transaction()?;
+    tx.execute_batch(
+        "ALTER TABLE sections ADD COLUMN registration_fields TEXT;
+         ALTER TABLE sessions ADD COLUMN expected_attendees INTEGER
+           CHECK(expected_attendees IS NULL OR (typeof(expected_attendees) = 'integer' AND expected_attendees >= 0));",
+    )?;
+    tx.execute(
+        "INSERT INTO schema_version (version, applied_at) VALUES (10, ?1)",
+        [chrono::Utc::now().to_rfc3339()],
+    )?;
+    tx.commit()
+}
+
+pub(crate) fn apply_migration_011(conn: &mut Connection) -> Result<()> {
+    let tx = conn.transaction()?;
+    tx.execute_batch(
+        "ALTER TABLE sessions ADD COLUMN eligibility_customized INTEGER NOT NULL DEFAULT 0
+         CHECK (eligibility_customized IN (0, 1));",
+    )?;
+    tx.execute(
+        "INSERT INTO schema_version (version, applied_at) VALUES (11, ?1)",
+        [chrono::Utc::now().to_rfc3339()],
+    )?;
+    tx.commit()
 }

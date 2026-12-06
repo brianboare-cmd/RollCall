@@ -16,7 +16,6 @@ dist-ssr
 
 # Rust / Tauri
 target/
-Cargo.lock
 *.rs.bak
 
 # Tauri build artifacts

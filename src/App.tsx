@@ -1,23 +1,34 @@
-import { FluentProvider, createLightTheme } from "@fluentui/react-components";
+import { useLayoutEffect, useMemo, useState } from "react";
+import { FluentProvider } from "@fluentui/react-components";
 import Shell from "./app/Shell";
+import { accentValues, createAppearanceTheme, readAppearance, saveAppearance } from "./lib/appearance";
+import { DesktopLocationProvider } from "./lib/desktopLocation";
 import { NavigationProvider } from "./lib/navigationContext";
 
-const brandLevels = [
-  10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 110, 120, 130, 140, 150, 160,
-] as const;
-const brand = Object.fromEntries(
-  brandLevels.map((level) => [level, "#0078d4"] as [number, string])
-) as Record<(typeof brandLevels)[number], string>;
-const theme = createLightTheme(brand);
+export default function App() {
+  const [appearance, setAppearance] = useState(readAppearance);
+  const theme = useMemo(() => createAppearanceTheme(appearance), [appearance]);
 
-function App() {
+  useLayoutEffect(() => {
+    const root = document.documentElement;
+    const accent = accentValues(appearance);
+    root.dataset.colorMode = appearance.mode;
+    root.style.setProperty("--rc-accent", accent.foreground);
+    root.style.setProperty("--rc-icon", accent.icon);
+    root.style.setProperty("--rc-accent-fill", accent.fill);
+    root.style.setProperty("--rc-accent-hover", accent.hover);
+    root.style.setProperty("--rc-accent-pressed", accent.pressed);
+    saveAppearance(appearance);
+  }, [appearance]);
+
   return (
     <FluentProvider theme={theme}>
       <NavigationProvider>
-        <Shell />
+        <DesktopLocationProvider>
+          <Shell appearance={appearance} onAppearanceChange={setAppearance} />
+        </DesktopLocationProvider>
       </NavigationProvider>
     </FluentProvider>
   );
 }
 
-export default App;

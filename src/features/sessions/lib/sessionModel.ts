@@ -11,6 +11,7 @@ export interface Session {
   startTime: string;
   endTime: string | null;
   location: string;
+  expectedAttendees: number | null;
   status: "Scheduled" | "In Progress" | "Paused" | "Completed" | "Cancelled";
   createdAt: string;
   updatedAt: string | null;
@@ -24,6 +25,7 @@ export interface NewSession {
   startTime: string;
   endTime: string | null;
   location: string;
+  expectedAttendees: number | null;
   status: "Scheduled" | "In Progress" | "Paused" | "Completed" | "Cancelled";
   eligibleAttendeeIds: string[];
 }
@@ -60,6 +62,7 @@ export interface DbSessionRow {
   start_time: string;
   end_time: string | null;
   location: string | null;
+  expected_attendees?: number | null;
   status: string;
   created_at: string;
   updated_at: string | null;
@@ -74,6 +77,7 @@ export function mapDbSessionToSession(row: DbSessionRow): Session {
     startTime: row.start_time,
     endTime: row.end_time ?? null,
     location: row.location ?? "",
+    expectedAttendees: row.expected_attendees ?? null,
     status: row.status as "Scheduled" | "In Progress" | "Paused" | "Completed" | "Cancelled",
     createdAt: row.created_at,
     updatedAt: row.updated_at ?? null,

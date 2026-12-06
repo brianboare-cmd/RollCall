@@ -12,7 +12,7 @@ interface SessionConfirmDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   session: Session | null;
-  action: "complete" | "cancel";
+  action: "complete" | "cancel" | "delete";
   onConfirm: (sessionId: string) => void;
 }
 
@@ -34,7 +34,8 @@ export default function SessionConfirmDialog({
     onOpenChange(false);
   };
 
-  const actionVerb = action === "complete" ? "complete" : "cancel";
+  const actionVerb = action;
+  const actionLabel = action.charAt(0).toUpperCase() + action.slice(1) + " session";
 
   return (
     <Dialog
@@ -53,19 +54,18 @@ export default function SessionConfirmDialog({
                 color: "var(--rc-text-primary)",
               }}
             >
-              {action.charAt(0).toUpperCase() + action.slice(1)} Session
+              {actionLabel}
             </h2>
             <p style={{ margin: 0, color: "var(--rc-text-secondary)" }}>
-              Are you sure you want to {actionVerb} session
-              <strong>{session?.name}</strong>? This action cannot be undone.
+              Are you sure you want to {actionVerb} <strong>{session?.name}</strong>? This action cannot be undone.
             </p>
           </DialogBody>
           <DialogActions position="end">
             <Button appearance="subtle" onClick={handleCancel}>
-              Cancel
+              {action === "complete" ? "Cancel" : "Keep session"}
             </Button>
             <Button appearance="primary" onClick={handleConfirm}>
-              {action.charAt(0).toUpperCase() + action.slice(1)}
+              {actionLabel}
             </Button>
           </DialogActions>
         </DialogContent>

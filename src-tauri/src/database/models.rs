@@ -29,6 +29,7 @@ pub struct Session {
     pub start_time: String,
     pub end_time: Option<String>,
     pub location: Option<String>,
+    pub expected_attendees: Option<i64>,
     pub status: String,
     pub created_at: String,
     pub updated_at: Option<String>,
@@ -49,6 +50,8 @@ pub struct AttendanceRecord {
     pub attendee_id: String,
     pub checked_in_at: String,
     pub checked_out_at: Option<String>,
+    pub source: String,
+    pub attendee_name: String,
 }
 
 /// Helper to generate a new ULID-style string identifier.

@@ -38,6 +38,8 @@
 //! cross-protocol confusion and enable future versioning.
 
 use base64::Engine;
+use crate::database::attendance_verification::AttendanceProof;
+use crate::database::session_location::LocationRejection;
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -211,30 +213,42 @@ pub struct DeviceEnrollmentResponse {
 // Attendance Submission (rcq:attend:v1)
 // ============================================================================
 
-/// Request: submit an attendance check-in through the gateway.
+/// Phone check-in decoded by the receiving workstation after decryption.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AttendanceSubmissionRequest {
     pub workstation_id: String,
-    pub session_id: String,
-    pub attendee_id: String,
-    pub device_id: String,
-    pub timestamp: i64,               // unix seconds
-    pub challenge_payload: String,    // JSON string of the QR challenge
-    pub challenge_signature: String,  // base64 HMAC-SHA256
-    pub attendee_message: String,     // rcq:attend:v1|... signed message
-    pub attendee_signature: String,   // base64 Ed25519 signature
-    pub attendee_device_public_key: String, // base64
+    #[serde(flatten)]
+    pub proof: AttendanceProof,
 }
 
-/// Response: attendance submission acknowledged.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// Workstation confirmation payload to encrypt before sending back to the phone.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AttendanceSubmissionResponse {
+    pub request_id: String,
     pub session_id: String,
-    pub attendee_id: String,
-    pub device_id: String,
-    pub recorded_at: String,
-    pub status: String,               // "accepted" | "rejected"
-    pub reason: Option<String>,
+    #[serde(flatten)]
+    pub outcome: AttendanceOutcome,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum AttendanceOutcome {
+    Recorded { recorded_at: String },
+    AlreadyCheckedIn,
+    Rejected { reason: AttendanceRejection },
+    Unavailable,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum AttendanceRejection {
+    WrongWorkstation,
+    InvalidChallenge,
+    InvalidDevice,
+    IneligibleAttendee,
+    SessionClosed,
+    ReplayedRequest,
+    Location(LocationRejection),
 }
 
 // ============================================================================
@@ -374,29 +388,3 @@ pub fn build_registration_request(
     }
 }
 
-/// Build an attendance submission request payload.
-pub fn build_attendance_submission(
-    workstation_id: &str,
-    session_id: &str,
-    attendee_id: &str,
-    device_id: &str,
-    timestamp: i64,
-    challenge_payload: &str,
-    challenge_signature: &str,
-    attendee_message: &str,
-    attendee_signature: &str,
-    attendee_device_public_key: &str,
-) -> AttendanceSubmissionRequest {
-    AttendanceSubmissionRequest {
-        workstation_id: workstation_id.to_string(),
-        session_id: session_id.to_string(),
-        attendee_id: attendee_id.to_string(),
-        device_id: device_id.to_string(),
-        timestamp,
-        challenge_payload: challenge_payload.to_string(),
-        challenge_signature: challenge_signature.to_string(),
-        attendee_message: attendee_message.to_string(),
-        attendee_signature: attendee_signature.to_string(),
-        attendee_device_public_key: attendee_device_public_key.to_string(),
-    }
-}

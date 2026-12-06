@@ -1,12 +1,12 @@
 import {
   HomeRegular,
-  PeopleRegular,
-  CalendarClockRegular,
+  LayerRegular,
   DocumentRegular,
 } from "@fluentui/react-icons";
 
 export type NavItemId =
   | "dashboard"
+  | "sections"
   | "attendees"
   | "sessions"
   | "reports"
@@ -20,13 +20,13 @@ export interface NavItemConfig {
 
 export const NAV_ITEMS: NavItemConfig[] = [
   { id: "dashboard", label: "Dashboard", Icon: HomeRegular },
-  { id: "attendees", label: "Attendees", Icon: PeopleRegular },
-  { id: "sessions", label: "Sessions", Icon: CalendarClockRegular },
+  { id: "sections", label: "Sections", Icon: LayerRegular },
   { id: "reports", label: "Reports", Icon: DocumentRegular },
 ];
 
 export const VIEW_TITLES: Record<NavItemId, string> = {
   dashboard: "Dashboard",
+  sections: "Sections",
   attendees: "Attendees",
   sessions: "Sessions",
   reports: "Reports",

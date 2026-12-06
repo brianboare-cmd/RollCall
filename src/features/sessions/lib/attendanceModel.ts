@@ -11,7 +11,8 @@ export interface AttendanceRecord {
   attendeeId: string;
   checkedInAt: string;
   checkedOutAt: string | null;
-  requestId: string | null;
+  source: "manual" | "verified" | "legacy";
+  attendeeName: string;
 }
 
 export interface DbAttendanceRecordRow {
@@ -20,7 +21,8 @@ export interface DbAttendanceRecordRow {
   attendee_id: string;
   checked_in_at: string;
   checked_out_at: string | null;
-  request_id: string | null;
+  source: AttendanceRecord["source"];
+  attendee_name: string;
 }
 
 export function mapDbAttendanceRecordToAttendanceRecord(
@@ -32,8 +34,17 @@ export function mapDbAttendanceRecordToAttendanceRecord(
     attendeeId: row.attendee_id,
     checkedInAt: row.checked_in_at,
     checkedOutAt: row.checked_out_at,
-    requestId: row.request_id,
+    source: row.source,
+    attendeeName: row.attendee_name,
   };
+}
+
+export function attendanceSourceLabel(source: AttendanceRecord["source"]): string {
+  switch (source) {
+    case "manual": return "Manual";
+    case "verified": return "QR verified";
+    default: return "Legacy record";
+  }
 }
 
 export interface SessionAttendanceStats {
@@ -43,20 +54,10 @@ export interface SessionAttendanceStats {
   rate: number;
 }
 
-export interface DbSessionAttendanceStatsRow {
-  expected: number;
-  present: number;
-  absent: number;
-  rate: number;
-}
+export type DbSessionAttendanceStatsRow = [expected: number, present: number, absent: number, rate: number];
 
 export function mapDbSessionAttendanceStatsToStats(
-  row: DbSessionAttendanceStatsRow,
+  [expected, present, absent, rate]: DbSessionAttendanceStatsRow,
 ): SessionAttendanceStats {
-  return {
-    expected: row.expected,
-    present: row.present,
-    absent: row.absent,
-    rate: row.rate,
-  };
+  return { expected, present, absent, rate };
 }

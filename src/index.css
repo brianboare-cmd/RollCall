@@ -2,26 +2,42 @@
 /* Neutral white / light grey surfaces, dark charcoal typography,
    restrained blue accent. No gradients, no decorative badges. */
 
-:root {
-  /* Surfaces */
-  --rc-surface-body: #ffffff;
-  --rc-surface-surface: #faf9f8;
-  --rc-surface-nav: #faf9f8;
-  --rc-surface-rail-hover: #f3f2f1;
-  --rc-surface-rail-pressed: #eae9e8;
-  --rc-surface-rail-active: #eef6fd;
+@font-face {
+  font-family: "Inter";
+  src: url("/fonts/inter/InterVariable.woff2") format("woff2");
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+}
 
-  /* Typography — Segoe UI Variable system font stack */
-  /* Windows 11 prioritises the installed Segoe UI Variable font; no font
-     files are downloaded or bundled (licensing respected). */
-  --rc-font-family:
-    "Segoe UI Variable",
-    "Segoe UI",
-    system-ui,
-    sans-serif;
+@font-face {
+  font-family: "Inter";
+  src: url("/fonts/inter/InterVariable-Italic.woff2") format("woff2");
+  font-style: italic;
+  font-weight: 100 900;
+  font-display: swap;
+}
+
+:root {
+  color-scheme: light;
+
+  /* Surfaces */
+  --rc-surface-body: #fcfcfc;
+  --rc-surface-card: #fff;
+  --rc-surface-workspace: #f6f7f9;
+  --rc-surface-tile: #f1f4f8;
+  --rc-surface-muted: #f1f1f1;
+  --rc-surface-surface: #f7f7f7;
+  --rc-surface-nav: #f7f7f7;
+  --rc-surface-rail-hover: #ebebeb;
+  --rc-surface-rail-pressed: #e5e5e5;
+  --rc-surface-rail-active: color-mix(in srgb, var(--rc-accent) 11%, var(--rc-surface-card));
+
+  --rc-font-family: "Inter", "Segoe UI", system-ui, sans-serif;
+  --rc-font-display: var(--rc-font-family);
   --rc-font-family-mono: ui-monospace, Consolas, "Segoe UI Mono", monospace;
 
-  /* Variable font weights (300–700) */
+  /* Font weights */
   --rc-font-weight-light: 300;
   --rc-font-weight-regular: 400;
   --rc-font-weight-medium: 500;
@@ -29,30 +45,39 @@
   --rc-font-weight-bold: 700;
 
   /* Colour tokens */
-  --rc-text-primary: #323130;
-  --rc-text-secondary: #605e5c;
-  --rc-text-disabled: #a19f9d;
+  --rc-text-primary: #242424;
+  --rc-text-secondary: #565656;
+  --rc-text-disabled: #777777;
   --rc-text-on-accent: #ffffff;
 
   /* Borders */
-  --rc-border: #d2d2d2;
-  --rc-border-focus: #0078d4;
+  --rc-border: #d6d6d6;
+  --rc-border-subtle: #e3e7ed;
+  --rc-border-focus: var(--rc-accent);
+  --rc-status-success: #246340;
+  --rc-status-success-surface: #e3f4e5;
+  --rc-status-error: #a52624;
+  --rc-status-error-surface: #fdecea;
+  --rc-status-error-border: #e5a4a0;
+  --rc-status-warning: #975014;
 
   /* Accent (restrained blue) */
-  --rc-accent: #0078d4;
-  --rc-accent-hover: #106ebe;
+  --rc-accent: #006fbe;
+  --rc-accent-fill: #006fbe;
+  --rc-icon: #006fbe;
+  --rc-accent-hover: #0063a9;
   --rc-accent-pressed: #005a9e;
 
   /* Layout */
-  --rc-rail-width: 240px;
+  --rc-rail-width: 184px;
   --rc-app-bar-height: 40px;
   --rc-radius: 4px;
 
   /* Base */
   font-family: var(--rc-font-family);
-  font-size: 14px;
+  font-size: 15px;
   font-weight: var(--rc-font-weight-regular);
-  line-height: 1.5;
+  line-height: 22px;
   color: var(--rc-text-primary);
   background-color: var(--rc-surface-body);
 
@@ -61,21 +86,42 @@
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
 
-  /* Fluent 2 typography scale — size / weight / line-height tokens */
-  --rc-type-display-large: 32px / 40px var(--rc-font-weight-light);
-  --rc-type-display-medium: 28px / 36px var(--rc-font-weight-light);
-  --rc-type-display-small: 24px / 32px var(--rc-font-weight-light);
+  /* Complete font shorthands shared by custom controls and views. */
+  --rc-type-display-large: 400 26px/34px var(--rc-font-display);
+  --rc-type-display-medium: 400 24px/32px var(--rc-font-display);
+  --rc-type-display-small: 400 22px/30px var(--rc-font-display);
+  --rc-type-heading-large: 600 18px/26px var(--rc-font-display);
+  --rc-type-heading-medium: 600 18px/26px var(--rc-font-family);
+  --rc-type-heading-small: 600 16px/22px var(--rc-font-family);
+  --rc-type-body-large: 400 16px/24px var(--rc-font-family);
+  --rc-type-body-medium: 400 15px/22px var(--rc-font-family);
+  --rc-type-body-small: 400 14px/20px var(--rc-font-family);
+  --rc-type-caption: 400 13px/18px var(--rc-font-family);
+  --rc-type-overline: 600 12px/16px var(--rc-font-family);
+}
 
-  --rc-type-heading-large: 20px / 28px var(--rc-font-weight-semibold);
-  --rc-type-heading-medium: 18px / 24px var(--rc-font-weight-semibold);
-  --rc-type-heading-small: 16px / 20px var(--rc-font-weight-semibold);
-
-  --rc-type-body-large: 16px / 24px var(--rc-font-weight-regular);
-  --rc-type-body-medium: 14px / 20px var(--rc-font-weight-regular);
-  --rc-type-body-small: 12px / 16px var(--rc-font-weight-regular);
-
-  --rc-type-caption: 11px / 14px var(--rc-font-weight-regular);
-  --rc-type-overline: 10px / 12px var(--rc-font-weight-medium);
+:root[data-color-mode="dark"] {
+  color-scheme: dark;
+  --rc-surface-body: #202226;
+  --rc-surface-card: #282b30;
+  --rc-surface-workspace: #1c1e22;
+  --rc-surface-tile: #343943;
+  --rc-surface-muted: #31353c;
+  --rc-surface-surface: #282b30;
+  --rc-surface-nav: #22252a;
+  --rc-surface-rail-hover: #32363e;
+  --rc-surface-rail-pressed: #3d424b;
+  --rc-text-primary: #f2f3f5;
+  --rc-text-secondary: #c1c6d0;
+  --rc-text-disabled: #a0a6b2;
+  --rc-border: #505662;
+  --rc-border-subtle: #3c414c;
+  --rc-status-success: #96dab0;
+  --rc-status-success-surface: #233d31;
+  --rc-status-error: #ffb1aa;
+  --rc-status-error-surface: #4a282a;
+  --rc-status-error-border: #805050;
+  --rc-status-warning: #ffc37d;
 }
 
 * {
@@ -150,7 +196,7 @@ textarea {
 .data-table {
   width: 100%;
   border-collapse: collapse;
-  font-size: 14px;
+  font: var(--rc-type-body-small);
 }
 
 .data-table th {
@@ -159,9 +205,7 @@ textarea {
   color: var(--rc-text-secondary);
   padding: 8px 12px;
   border-bottom: 1px solid var(--rc-border);
-  font-size: 12px;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
+  font-size: 13px;
 }
 
 .data-table td {
@@ -196,7 +240,7 @@ textarea {
   font: var(--rc-type-heading-large);
   color: var(--rc-text-primary);
   margin: 0;
-  letter-spacing: -0.02em;
+  letter-spacing: -0.01em;
 }
 
 .view-subtitle {
@@ -213,7 +257,7 @@ textarea {
 
 .muted {
   font: var(--rc-type-body-small);
-  color: var(--rc-text-disabled);
+  color: var(--rc-text-secondary);
   margin: 0;
 }
 

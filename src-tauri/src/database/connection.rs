@@ -75,6 +75,7 @@ impl FromRow<Session> for rusqlite::Row<'_> {
             start_time: row.get(4)?,
             end_time: row.get(5)?,
             location: row.get(6)?,
+            expected_attendees: row.get(10)?,
             status: row.get(7)?,
             created_at: row.get(8)?,
             updated_at: row.get(9)?,
@@ -99,6 +100,8 @@ impl FromRow<AttendanceRecord> for rusqlite::Row<'_> {
             attendee_id: row.get(2)?,
             checked_in_at: row.get(3)?,
             checked_out_at: row.get(4)?,
+            source: row.get(5)?,
+            attendee_name: row.get(6)?,
         })
     }
 }

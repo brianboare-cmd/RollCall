@@ -1,162 +1,93 @@
-//! DPAPI Helper Module for RollCall.
-//!
-//! Provides Windows Data Protection API (DPAPI) bindings for protecting
-//! private key material at rest. Uses direct FFI calls to crypt32.dll
-//! to avoid heavy dependency on the full `windows` crate.
-//!
-//! On non-Windows platforms, these are no-ops (plaintext base64).
-//! Production deployments on non-Windows should use OS keychain or equivalent.
+//! Windows Data Protection API for workstation and QR secret keys.
 
-/// Encrypt data using Windows DPAPI (CryptProtectData).
-/// On non-Windows platforms, returns an error — plaintext storage is not
-/// acceptable for production key material.
 pub fn dpapi_encrypt(data: &[u8]) -> Result<Vec<u8>, String> {
     #[cfg(target_os = "windows")]
     {
-        dpapi_encrypt_windows(data)
+        protect_windows(data, false)
     }
     #[cfg(not(target_os = "windows"))]
     {
-        Err("DPAPI is Windows-only; plaintext key storage is not permitted".to_string())
+        Err("DPAPI is Windows-only; plaintext key storage is not permitted".into())
     }
 }
 
-/// Decrypt data using Windows DPAPI (CryptUnprotectData).
-/// On non-Windows platforms, returns an error.
 pub fn dpapi_decrypt(data: &[u8]) -> Result<Vec<u8>, String> {
     #[cfg(target_os = "windows")]
     {
-        dpapi_decrypt_windows(data)
+        protect_windows(data, true)
     }
     #[cfg(not(target_os = "windows"))]
     {
-        Err("DPAPI is Windows-only; plaintext key storage is not permitted".to_string())
+        Err("DPAPI is Windows-only; plaintext key storage is not permitted".into())
     }
 }
 
 #[cfg(target_os = "windows")]
-use std::ptr;
+fn protect_windows(data: &[u8], decrypt: bool) -> Result<Vec<u8>, String> {
+    use windows::Win32::Foundation::{HLOCAL, LocalFree};
+    use windows::Win32::Security::Cryptography::{
+        CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptProtectData, CryptUnprotectData,
+    };
+    use windows::core::PCWSTR;
+    use zeroize::Zeroize;
 
-#[cfg(target_os = "windows")]
-#[link(name = "crypt32")]
-unsafe extern "system" {
-    fn CryptProtectData(
-        pDataIn: *mut DATA_BLOB,
-        pszDataDescr: *const u16,
-        pOptionalEntropy: *mut DATA_BLOB,
-        pvReserved: *mut c_void,
-        dwFlags: u32,
-        pDataOut: *mut DATA_BLOB,
-    ) -> i32;
+    let input = CRYPT_INTEGER_BLOB {
+        cbData: u32::try_from(data.len()).map_err(|_| "DPAPI input is too large.")?,
+        pbData: data.as_ptr().cast_mut(),
+    };
+    let mut output = CRYPT_INTEGER_BLOB::default();
 
-    fn CryptUnprotectData(
-        pDataIn: *mut DATA_BLOB,
-        ppszDataDescr: *mut *mut u16,
-        pOptionalEntropy: *mut DATA_BLOB,
-        pvReserved: *mut c_void,
-        dwFlags: u32,
-        pDataOut: *mut DATA_BLOB,
-    ) -> i32;
-
-    fn LocalFree(hMem: *mut c_void) -> i32;
-}
-
-#[cfg(target_os = "windows")]
-#[repr(C)]
-struct DATA_BLOB {
-    cbData: u32,
-    pbData: *mut u8,
-}
-
-#[cfg(target_os = "windows")]
-type c_void = std::ffi::c_void;
-
-#[cfg(target_os = "windows")]
-fn dpapi_encrypt_windows(data: &[u8]) -> Result<Vec<u8>, String> {
+    // DPAPI reads the input and allocates an output buffer owned by LocalFree.
     unsafe {
-        let mut data_in = DATA_BLOB {
-            cbData: data.len() as u32,
-            pbData: data.as_ptr() as *mut u8,
-        };
-        let mut data_out = DATA_BLOB {
-            cbData: 0,
-            pbData: ptr::null_mut(),
-        };
-
-        let result = CryptProtectData(
-            &mut data_in,
-            ptr::null(),
-            ptr::null_mut(),
-            ptr::null_mut(),
-            0,
-            &mut data_out,
-        );
-
-        if result == 0 {
-            return Err("CryptProtectData failed".to_string());
+        if decrypt {
+            CryptUnprotectData(
+                &input,
+                None,
+                None,
+                None,
+                None,
+                CRYPTPROTECT_UI_FORBIDDEN,
+                &mut output,
+            )
+        } else {
+            CryptProtectData(
+                &input,
+                PCWSTR::null(),
+                None,
+                None,
+                None,
+                CRYPTPROTECT_UI_FORBIDDEN,
+                &mut output,
+            )
         }
-
-        let decrypted = std::slice::from_raw_parts(data_out.pbData, data_out.cbData as usize)
-            .to_vec();
-
-        // Zeroize the plaintext buffer before freeing it
-        zeroize::Zeroize::zeroize(std::slice::from_raw_parts_mut(
-            data_out.pbData,
-            data_out.cbData as usize,
-        ));
-
-        LocalFree(data_out.pbData as *mut c_void);
-
-        Ok(decrypted)
     }
-}
+    .map_err(|err| {
+        format!(
+            "Windows could not {} local key material: {err}",
+            if decrypt { "decrypt" } else { "encrypt" }
+        )
+    })?;
 
-#[cfg(target_os = "windows")]
-fn dpapi_decrypt_windows(data: &[u8]) -> Result<Vec<u8>, String> {
+    if output.pbData.is_null() {
+        return Err("Windows returned no DPAPI output buffer.".into());
+    }
+
+    // Windows guarantees that the buffer spans cbData bytes after success.
     unsafe {
-        let mut data_in = DATA_BLOB {
-            cbData: data.len() as u32,
-            pbData: data.as_ptr() as *mut u8,
-        };
-        let mut data_out = DATA_BLOB {
-            cbData: 0,
-            pbData: ptr::null_mut(),
-        };
-
-        let result = CryptUnprotectData(
-            &mut data_in,
-            ptr::null_mut(),
-            ptr::null_mut(),
-            ptr::null_mut(),
-            0,
-            &mut data_out,
-        );
-
-        if result == 0 {
-            return Err("CryptUnprotectData failed".to_string());
-        }
-
-        let decrypted = std::slice::from_raw_parts(data_out.pbData, data_out.cbData as usize)
-            .to_vec();
-
-        // Zeroize the plaintext buffer before freeing it
-        zeroize::Zeroize::zeroize(std::slice::from_raw_parts_mut(
-            data_out.pbData,
-            data_out.cbData as usize,
-        ));
-
-        LocalFree(data_out.pbData as *mut c_void);
-
-        Ok(decrypted)
+        let buffer = std::slice::from_raw_parts_mut(output.pbData, output.cbData as usize);
+        let bytes = buffer.to_vec();
+        buffer.zeroize();
+        let _ = LocalFree(Some(HLOCAL(output.pbData.cast())));
+        Ok(bytes)
     }
 }
 
-#[cfg(not(target_os = "windows"))]
-fn dpapi_encrypt_windows(_data: &[u8]) -> Result<Vec<u8>, String> {
-    unreachable!()
-}
-
-#[cfg(not(target_os = "windows"))]
-fn dpapi_decrypt_windows(_data: &[u8]) -> Result<Vec<u8>, String> {
-    unreachable!()
+#[cfg(all(test, target_os = "windows"))]
+#[test]
+fn windows_dpapi_protects_and_restores_key_material() {
+    let original = [42; 32];
+    let encrypted = dpapi_encrypt(&original).expect("protect key");
+    assert_ne!(encrypted, original);
+    assert_eq!(dpapi_decrypt(&encrypted).expect("restore key"), original);
+    assert!(dpapi_decrypt(&[0; 16]).is_err());
 }

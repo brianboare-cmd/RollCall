@@ -37,8 +37,7 @@ export default defineConfig(() => ({
   // point from "exports", then fails validating internal imports. Alias exact
   // package specifiers to the JS entry point, and subpath specifiers to the
   // package directory so nested imports (e.g. /lib/providers) still resolve.
-  // @emotion/hash is aliased to a local shim because it ships TypeScript
-  // source only and its node_modules files are inaccessible under OneDrive.
+  // Resolve the locked Emotion hashing implementation used by compiled Fluent styles.
   resolve: {
     alias: [
       {
@@ -57,7 +56,7 @@ export default defineConfig(() => ({
       },
       {
         find: /^@emotion\/hash$/,
-        replacement: path.resolve(__dirname, "src/lib/emotion-hash.ts"),
+        replacement: path.resolve(__dirname, "node_modules/@emotion/hash/dist/emotion-hash.esm.js"),
       },
     ],
   },

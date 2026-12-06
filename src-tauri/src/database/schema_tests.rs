@@ -1,13 +1,13 @@
 //! RollCall Database & Security Test Suite.
 //!
 //! This file contains all database tests and Phase 2 security tests for the
-//! RollCall QR attendance engine. Tests exercise actual production code —
+//! RollCall QR attendance engine. Tests exercise actual production code â€”
 //! no mocks, no bypasses.
 
 use crate::database::attendance_verification::{
     build_attendance_message, check_duplicate_attendance, check_session_eligibility,
     check_device_status, record_attendance_verified, verify_attendance_message, verify_device_signature,
-    verify_qr_challenge, AttendanceRecordResult, AttendanceVerificationResult, DeviceView, VerificationContext,
+    verify_qr_challenge, AttendanceProof, AttendanceRecordResult, AttendanceVerificationResult, DeviceView, VerificationContext,
 };
 use crate::database::enrollment::{
     consume_enrollment_token, generate_enrollment_token, register_device, replace_device,
@@ -26,7 +26,8 @@ use crate::database::schema::{
 };
 use crate::database::session_repository::SessionRepository;
 use crate::database::transport_models::{
-    build_attendance_submission, build_encrypted_envelope, build_registration_request,
+    build_encrypted_envelope, build_registration_request, AttendanceOutcome, AttendanceRejection,
+    AttendanceSubmissionRequest, AttendanceSubmissionResponse,
     ConnectionState, E2EE_ALGORITHM, E2EE_PROTOCOL_VERSION, EncryptedEnvelope,
     GatewayConnectionInfo, HeartbeatAck, HeartbeatRequest, MessageType, TransportEnvelope,
     TransportError, TRANSPORT_PROTOCOL_VERSION,
@@ -127,6 +128,24 @@ fn init_test_schema(mut conn: Connection) -> Connection {
             rusqlite::params![6, chrono::Utc::now().to_rfc3339()],
         )
         .unwrap();
+    }
+
+    if current_version < 7 {
+        crate::database::schema::apply_migration_007(&mut conn).unwrap();
+    }
+
+    if current_version < 8 {
+        crate::database::sections::migrate(&mut conn).unwrap();
+    }
+    if current_version < 9 {
+        crate::database::schema::apply_migration_009(&mut conn).unwrap();
+    }
+
+    if current_version < 10 {
+        crate::database::schema::apply_migration_010(&mut conn).unwrap();
+    }
+    if current_version < 11 {
+        crate::database::schema::apply_migration_011(&mut conn).unwrap();
     }
 
     conn
@@ -281,9 +300,10 @@ fn build_attend_message(
     attendee_id: &str,
     device_id: &str,
     timestamp: i64,
+    request_id: &str,
 ) -> String {
     build_attendance_message(
-        workstation_id, session_id, challenge_id, attendee_id, device_id, timestamp,
+        workstation_id, session_id, challenge_id, attendee_id, device_id, timestamp, request_id,
     )
 }
 // ============================================================================
@@ -509,6 +529,7 @@ fn test_session_crud() {
     let mut repo = SessionRepository::from_connection(conn);
 
     let session = Session {
+        expected_attendees: None,
         id: "SESS-001".to_string(),
         name: "Morning Shift".to_string(),
         description: Some("Morning session".to_string()),
@@ -544,6 +565,7 @@ fn test_session_status_transitions() {
     let mut repo = SessionRepository::from_connection(conn);
 
     let session = Session {
+        expected_attendees: None,
         id: "SESS-001".to_string(),
         name: "Morning Shift".to_string(),
         description: Some("Morning session".to_string()),
@@ -583,6 +605,7 @@ fn test_invalid_transition_rejection() {
     let mut repo = SessionRepository::from_connection(conn);
 
     let session = Session {
+        expected_attendees: None,
         id: "SESS-001".to_string(),
         name: "Test Session".to_string(),
         description: None,
@@ -615,6 +638,7 @@ fn test_session_cancellation() {
     let mut repo = SessionRepository::from_connection(conn);
 
     let session = Session {
+        expected_attendees: None,
         id: "SESS-001".to_string(),
         name: "Morning Shift".to_string(),
         description: None,
@@ -651,6 +675,7 @@ fn test_eligibility_assignment() {
     let mut attendee_repo = AttendeeRepository::from_connection(conn2);
 
     let session = Session {
+        expected_attendees: None,
         id: "SESS-001".to_string(),
         name: "Morning Shift".to_string(),
         description: None,
@@ -718,6 +743,7 @@ fn test_eligibility_assignment_idempotent() {
     let mut attendee_repo = AttendeeRepository::from_connection(conn2);
 
     let session = Session {
+        expected_attendees: None,
         id: "SESS-001".to_string(),
         name: "Morning Shift".to_string(),
         description: None,
@@ -1317,7 +1343,7 @@ fn test_attendance_valid_signature() {
     store_challenge(&mut conn, session_id, &response).unwrap();
 
     let attendance_message = build_attend_message(
-        workstation_id, session_id, challenge_id, attendee_id, device_id, now,
+        workstation_id, session_id, challenge_id, attendee_id, device_id, now, "req-001",
     );
     let attendance_sig = device_signing_key.sign(attendance_message.as_bytes());
     let attendance_sig_b64 = base64_encode(&attendance_sig.to_bytes());
@@ -1332,6 +1358,7 @@ fn test_attendance_valid_signature() {
         attendee_signature: &attendance_sig_b64,
         attendee_device_public_key: &device_pub_b64,
         hmac_secret: &hmac_secret,
+        request_id: "req-001",
     };
 
     let result = verify_attendance_message(&conn, context);
@@ -1397,7 +1424,7 @@ fn test_attendance_invalid_signature() {
     store_challenge(&mut conn, session_id, &response).unwrap();
 
     let attendance_message = build_attend_message(
-        workstation_id, session_id, challenge_id, attendee_id, device_id, now,
+        workstation_id, session_id, challenge_id, attendee_id, device_id, now, "req-001",
     );
 
     let wrong_seed = [88u8; 32];
@@ -1415,6 +1442,7 @@ fn test_attendance_invalid_signature() {
         attendee_signature: &wrong_sig_b64,
         attendee_device_public_key: &device_pub_b64,
         hmac_secret: &hmac_secret,
+        request_id: "req-001",
     };
 
     let result = verify_attendance_message(&conn, context);
@@ -1464,7 +1492,7 @@ fn test_attendance_cross_workstation_rejection() {
     let challenge_sig = sign_payload(&hmac_secret, canonical.as_bytes());
 
     let attendance_message = build_attend_message(
-        workstation_id_a, session_id, challenge_id, attendee_id, device_id, now,
+        workstation_id_a, session_id, challenge_id, attendee_id, device_id, now, "req-001",
     );
     let attendance_sig = device_signing_key.sign(attendance_message.as_bytes());
     let attendance_sig_b64 = base64_encode(&attendance_sig.to_bytes());
@@ -1499,6 +1527,7 @@ fn test_attendance_cross_workstation_rejection() {
         attendee_signature: &attendance_sig_b64,
         attendee_device_public_key: &device_pub_b64,
         hmac_secret: &hmac_secret,
+        request_id: "req-001",
     };
 
     let result = verify_attendance_message(&conn, context);
@@ -1548,7 +1577,7 @@ fn test_attendance_cross_session_rejection() {
     let challenge_sig = sign_payload(&hmac_secret, canonical.as_bytes());
 
     let attendance_message = build_attend_message(
-        workstation_id, session_id, challenge_id, attendee_id, device_id, now,
+        workstation_id, session_id, challenge_id, attendee_id, device_id, now, "req-001",
     );
     let attendance_sig = device_signing_key.sign(attendance_message.as_bytes());
     let attendance_sig_b64 = base64_encode(&attendance_sig.to_bytes());
@@ -1583,6 +1612,7 @@ fn test_attendance_cross_session_rejection() {
         attendee_signature: &attendance_sig_b64,
         attendee_device_public_key: &device_pub_b64,
         hmac_secret: &hmac_secret,
+        request_id: "req-001",
     };
 
     let result = verify_attendance_message(&conn, context);
@@ -1653,7 +1683,7 @@ fn test_attendance_cross_challenge_rejection() {
     store_challenge(&mut conn, session_id, &response_a).unwrap();
 
     let attendance_message = build_attend_message(
-        workstation_id, session_id, challenge_id_b, attendee_id, device_id, now,
+        workstation_id, session_id, challenge_id_a, attendee_id, device_id, now, "req-001",
     );
     let attendance_sig = device_signing_key.sign(attendance_message.as_bytes());
     let attendance_sig_b64 = base64_encode(&attendance_sig.to_bytes());
@@ -1668,6 +1698,7 @@ fn test_attendance_cross_challenge_rejection() {
         attendee_signature: &attendance_sig_b64,
         attendee_device_public_key: &device_pub_b64,
         hmac_secret: &hmac_secret,
+        request_id: "req-001",
     };
 
     let result = verify_attendance_message(&conn, context);
@@ -1718,7 +1749,7 @@ fn test_attendance_expired_challenge_rejection() {
     let challenge_sig = sign_payload(&hmac_secret, canonical.as_bytes());
 
     let attendance_message = build_attend_message(
-        workstation_id, session_id, challenge_id, attendee_id, device_id, past,
+        workstation_id, session_id, challenge_id, attendee_id, device_id, past, "req-expired",
     );
     let attendance_sig = device_signing_key.sign(attendance_message.as_bytes());
     let attendance_sig_b64 = base64_encode(&attendance_sig.to_bytes());
@@ -1733,6 +1764,7 @@ fn test_attendance_expired_challenge_rejection() {
         attendee_signature: &attendance_sig_b64,
         attendee_device_public_key: &device_pub_b64,
         hmac_secret: &hmac_secret,
+        request_id: "req-001",
     };
 
     let result = verify_attendance_message(&conn, context);
@@ -1781,7 +1813,7 @@ fn test_attendance_invalidated_challenge_rejection() {
     let challenge_sig = sign_payload(&hmac_secret, canonical.as_bytes());
 
     let attendance_message = build_attend_message(
-        workstation_id, session_id, challenge_id, attendee_id, device_id, now,
+        workstation_id, session_id, challenge_id, attendee_id, device_id, now, "req-001",
     );
     let attendance_sig = device_signing_key.sign(attendance_message.as_bytes());
     let attendance_sig_b64 = base64_encode(&attendance_sig.to_bytes());
@@ -1817,6 +1849,7 @@ fn test_attendance_invalidated_challenge_rejection() {
         attendee_signature: &attendance_sig_b64,
         attendee_device_public_key: &device_pub_b64,
         hmac_secret: &hmac_secret,
+        request_id: "req-001",
     };
 
     let result = verify_attendance_message(&conn, context);
@@ -1889,7 +1922,7 @@ fn test_attendance_unregistered_device_rejection() {
     store_challenge(&mut conn, session_id, &response).unwrap();
 
     let attendance_message = build_attend_message(
-        workstation_id, session_id, challenge_id, attendee_id, device_id, now,
+        workstation_id, session_id, challenge_id, attendee_id, device_id, now, "req-001",
     );
     let attendance_sig = device_signing_key.sign(attendance_message.as_bytes());
     let attendance_sig_b64 = base64_encode(&attendance_sig.to_bytes());
@@ -1904,6 +1937,7 @@ fn test_attendance_unregistered_device_rejection() {
         attendee_signature: &attendance_sig_b64,
         attendee_device_public_key: &device_pub_b64,
         hmac_secret: &hmac_secret,
+        request_id: "req-001",
     };
 
     let result = verify_attendance_message(&conn, context);
@@ -1973,7 +2007,7 @@ fn test_attendance_ineligible_attendee_rejection() {
     store_challenge(&mut conn, session_id, &response).unwrap();
 
     let attendance_message = build_attend_message(
-        workstation_id, session_id, challenge_id, attendee_id, device_id, now,
+        workstation_id, session_id, challenge_id, attendee_id, device_id, now, "req-001",
     );
     let attendance_sig = device_signing_key.sign(attendance_message.as_bytes());
     let attendance_sig_b64 = base64_encode(&attendance_sig.to_bytes());
@@ -1988,6 +2022,7 @@ fn test_attendance_ineligible_attendee_rejection() {
         attendee_signature: &attendance_sig_b64,
         attendee_device_public_key: &device_pub_b64,
         hmac_secret: &hmac_secret,
+        request_id: "req-001",
     };
 
     let result = verify_attendance_message(&conn, context);
@@ -2063,7 +2098,7 @@ fn test_attendance_duplicate_checkin_rejection() {
     store_challenge(&mut conn, session_id, &response).unwrap();
 
     let attendance_message = build_attend_message(
-        workstation_id, session_id, challenge_id, attendee_id, device_id, now,
+        workstation_id, session_id, challenge_id, attendee_id, device_id, now, "req-001",
     );
     let attendance_sig = device_signing_key.sign(attendance_message.as_bytes());
     let attendance_sig_b64 = base64_encode(&attendance_sig.to_bytes());
@@ -2078,6 +2113,7 @@ fn test_attendance_duplicate_checkin_rejection() {
         attendee_signature: &attendance_sig_b64,
         attendee_device_public_key: &device_pub_b64,
         hmac_secret: &hmac_secret,
+        request_id: "req-001",
     };
 
     let result = verify_attendance_message(&conn, context);
@@ -2147,7 +2183,7 @@ fn test_attendance_revoked_device_rejection() {
     store_challenge(&mut conn, session_id, &response).unwrap();
 
     let attendance_message = build_attend_message(
-        workstation_id, session_id, challenge_id, attendee_id, device_id, now,
+        workstation_id, session_id, challenge_id, attendee_id, device_id, now, "req-001",
     );
     let attendance_sig = device_signing_key.sign(attendance_message.as_bytes());
     let attendance_sig_b64 = base64_encode(&attendance_sig.to_bytes());
@@ -2162,6 +2198,7 @@ fn test_attendance_revoked_device_rejection() {
         attendee_signature: &attendance_sig_b64,
         attendee_device_public_key: &device_pub_b64,
         hmac_secret: &hmac_secret,
+        request_id: "req-001",
     };
 
     let result = verify_attendance_message(&conn, context);
@@ -2395,29 +2432,58 @@ fn test_build_registration_request() {
 }
 
 #[test]
-fn test_build_attendance_submission() {
-    let submission = build_attendance_submission(
-        "WS-TEST",
-        "SESS-1",
-        "ATT-1",
-        "DEV-1",
-        Utc::now().timestamp(),
-        "challenge-payload-json",
-        "challenge-sig-b64",
-        "attendee-message",
-        "attendee-sig-b64",
-        "device-pub-key-b64",
-    );
+fn phone_checkin_confirms_only_a_committed_record() {
+    use crate::database::phone_checkin::process_phone_checkin;
+    use crate::database::session_location::{LocationRejection, SessionLocation};
 
-    assert_eq!(submission.workstation_id, "WS-TEST");
-    assert_eq!(submission.session_id, "SESS-1");
-    assert_eq!(submission.attendee_id, "ATT-1");
-    assert_eq!(submission.device_id, "DEV-1");
-    assert_eq!(submission.challenge_payload, "challenge-payload-json");
-    assert_eq!(submission.challenge_signature, "challenge-sig-b64");
-    assert_eq!(submission.attendee_message, "attendee-message");
-    assert_eq!(submission.attendee_signature, "attendee-sig-b64");
-    assert_eq!(submission.attendee_device_public_key, "device-pub-key-b64");
+    let mut conn = init_test_schema(Connection::open_in_memory().unwrap());
+    let now = Utc::now().timestamp();
+    let tc = build_valid_context(&mut conn, "WS-TEST", "SESS-1", "challenge-1", "ATT-001", "DEV-001", now);
+    SessionLocation { latitude: 5.6, longitude: -0.2, radius_meters: 100.0 }.save(&conn, &tc.session_id).unwrap();
+    let wire = serde_json::json!({
+        "workstation_id": tc.workstation_id,
+        "session_id": tc.session_id,
+        "challenge_id": tc.challenge_id,
+        "challenge_payload": tc.canonical,
+        "challenge_signature": tc.challenge_sig,
+        "attendee_message": tc.attendance_message,
+        "attendee_signature": tc.attendance_sig_b64,
+        "attendee_device_public_key": tc.device_pub_b64,
+        "request_id": tc.request_id,
+    });
+    let mut request: AttendanceSubmissionRequest = serde_json::from_value(wire.clone()).unwrap();
+    assert_eq!(serde_json::to_value(&request).unwrap(), wire);
+    // The desktop's existing commands also consume the same proof fields.
+    let local_proof: AttendanceProof = serde_json::from_value(wire).unwrap();
+    assert_eq!(local_proof.request_id, request.proof.request_id);
+
+    let wrong = process_phone_checkin(&mut conn, "WS-OTHER", &tc.hmac_secret, &request);
+    assert_eq!(wrong.outcome, AttendanceOutcome::Rejected { reason: AttendanceRejection::WrongWorkstation });
+    let missing = process_phone_checkin(&mut conn, "WS-TEST", &tc.hmac_secret, &request);
+    assert_eq!(missing.outcome, AttendanceOutcome::Rejected { reason: AttendanceRejection::Location(LocationRejection::Required) });
+
+    let signing_key = SigningKey::from(&[42; 32]);
+    let signed = |coordinates| format!("{}|{}", tc.attendance_message.replacen("rcq:attend:v2", "rcq:attend:v3", 1), coordinates);
+    request.proof.attendee_message = signed("5.61|-0.2|5");
+    request.proof.attendee_signature = base64_encode(&signing_key.sign(request.proof.attendee_message.as_bytes()).to_bytes());
+    let outside = process_phone_checkin(&mut conn, "WS-TEST", &tc.hmac_secret, &request);
+    assert_eq!(outside.outcome, AttendanceOutcome::Rejected { reason: AttendanceRejection::Location(LocationRejection::OutsideRadius) });
+    assert_eq!(conn.query_row("SELECT count(*) FROM attendance_records", [], |row| row.get::<_, i64>(0)).unwrap(), 0);
+
+    request.proof.attendee_message = signed("5.6|-0.2|5");
+    request.proof.attendee_signature = base64_encode(&signing_key.sign(request.proof.attendee_message.as_bytes()).to_bytes());
+    let response = process_phone_checkin(&mut conn, "WS-TEST", &tc.hmac_secret, &request);
+    let stored: String = conn.query_row("SELECT checked_in_at FROM attendance_records WHERE request_id = ?1", [&tc.request_id], |row| row.get(0)).unwrap();
+    let confirmation = serde_json::to_value(response).unwrap();
+    assert_eq!(confirmation, serde_json::json!({ "request_id": tc.request_id, "session_id": tc.session_id, "status": "recorded", "recorded_at": stored }));
+    let _: AttendanceSubmissionResponse = serde_json::from_value(confirmation).unwrap();
+
+    let second = process_phone_checkin(&mut conn, "WS-TEST", &tc.hmac_secret, &request);
+    assert!(matches!(second.outcome,
+        AttendanceOutcome::AlreadyCheckedIn |
+        AttendanceOutcome::Rejected { reason: AttendanceRejection::ReplayedRequest }
+    ));
+    assert_eq!(conn.query_row("SELECT count(*) FROM attendance_records", [], |row| row.get::<_, i64>(0)).unwrap(), 1);
 }
 
 #[test]
@@ -2556,7 +2622,7 @@ fn setup_attendance_verification(
     }
 
     let attendance_message = build_attend_message(
-        workstation_id, session_id, challenge_id, attendee_id, device_id, now,
+        workstation_id, session_id, challenge_id, attendee_id, device_id, now, "req-001",
     );
     let attendance_sig = device_signing_key.sign(attendance_message.as_bytes());
     let attendance_sig_b64 = base64_encode(&attendance_sig.to_bytes());
@@ -2610,11 +2676,12 @@ fn test_attendance_paused_session_rejection() {
         challenge_payload: &canonical,
         challenge_signature: &challenge_sig,
         attendee_message: &build_attend_message(
-            workstation_id, session_id, challenge_id, attendee_id, device_id, now,
+            workstation_id, session_id, challenge_id, attendee_id, device_id, now, "req-001",
         ),
         attendee_signature: &attendance_sig_b64,
         attendee_device_public_key: &device_pub_b64,
         hmac_secret: &hmac_secret,
+        request_id: "req-001",
     };
 
     let result = verify_attendance_message(&conn, context);
@@ -2666,11 +2733,12 @@ fn test_attendance_completed_session_rejection() {
         challenge_payload: &canonical,
         challenge_signature: &challenge_sig,
         attendee_message: &build_attend_message(
-            workstation_id, session_id, challenge_id, attendee_id, device_id, now,
+            workstation_id, session_id, challenge_id, attendee_id, device_id, now, "req-001",
         ),
         attendee_signature: &attendance_sig_b64,
         attendee_device_public_key: &device_pub_b64,
         hmac_secret: &hmac_secret,
+        request_id: "req-001",
     };
 
     let result = verify_attendance_message(&conn, context);
@@ -2722,11 +2790,12 @@ fn test_attendance_cancelled_session_rejection() {
         challenge_payload: &canonical,
         challenge_signature: &challenge_sig,
         attendee_message: &build_attend_message(
-            workstation_id, session_id, challenge_id, attendee_id, device_id, now,
+            workstation_id, session_id, challenge_id, attendee_id, device_id, now, "req-001",
         ),
         attendee_signature: &attendance_sig_b64,
         attendee_device_public_key: &device_pub_b64,
         hmac_secret: &hmac_secret,
+        request_id: "req-001",
     };
 
     let result = verify_attendance_message(&conn, context);
@@ -2776,7 +2845,7 @@ fn test_attendance_missing_challenge_rejection() {
     let challenge_sig = sign_payload(&hmac_secret, canonical.as_bytes());
 
     let attendance_message = build_attend_message(
-        workstation_id, session_id, challenge_id, attendee_id, device_id, now,
+        workstation_id, session_id, challenge_id, attendee_id, device_id, now, "req-001",
     );
     let attendance_sig = device_signing_key.sign(attendance_message.as_bytes());
     let attendance_sig_b64 = base64_encode(&attendance_sig.to_bytes());
@@ -2791,6 +2860,7 @@ fn test_attendance_missing_challenge_rejection() {
         attendee_signature: &attendance_sig_b64,
         attendee_device_public_key: &device_pub_b64,
         hmac_secret: &hmac_secret,
+        request_id: "req-001",
     };
 
     let result = verify_attendance_message(&conn, context);
@@ -2842,11 +2912,12 @@ fn test_attendance_valid_active_challenge_acceptance() {
         challenge_payload: &canonical,
         challenge_signature: &challenge_sig,
         attendee_message: &build_attend_message(
-            workstation_id, session_id, challenge_id, attendee_id, device_id, now,
+            workstation_id, session_id, challenge_id, attendee_id, device_id, now, "req-001",
         ),
         attendee_signature: &attendance_sig_b64,
         attendee_device_public_key: &device_pub_b64,
         hmac_secret: &hmac_secret,
+        request_id: "req-001",
     };
 
     let result = verify_attendance_message(&conn, context);
@@ -2873,6 +2944,7 @@ struct TestContext {
     device_pub_b64: String,
     hmac_secret: Vec<u8>,
     now: i64,
+    request_id: String,
 }
 
 impl TestContext {
@@ -2887,6 +2959,7 @@ impl TestContext {
             attendee_signature: &self.attendance_sig_b64,
             attendee_device_public_key: &self.device_pub_b64,
             hmac_secret: &self.hmac_secret,
+            request_id: &self.request_id,
         }
     }
 }
@@ -2946,7 +3019,7 @@ fn build_valid_context(
     store_challenge(conn, session_id, &response).unwrap();
 
     let attendance_message = build_attend_message(
-        workstation_id, session_id, challenge_id, attendee_id, device_id, now,
+        workstation_id, session_id, challenge_id, attendee_id, device_id, now, "req-001",
     );
     let attendance_sig = device_signing_key.sign(attendance_message.as_bytes());
     let attendance_sig_b64 = base64_encode(&attendance_sig.to_bytes());
@@ -2962,6 +3035,7 @@ fn build_valid_context(
         device_pub_b64,
         hmac_secret,
         now,
+        request_id: "req-001".to_string(),
     }
 }
 
@@ -2991,7 +3065,7 @@ fn test_attendance_record_success() {
     );
     let context = tc.as_verification_context();
 
-    let result = record_attendance_verified(&mut conn, &context, request_id);
+    let result = record_attendance_verified(&mut conn, &context);
     assert!(result.is_ok(), "Record attendance should not return Err");
     match result.unwrap() {
         AttendanceRecordResult::Recorded {
@@ -3054,14 +3128,14 @@ fn test_attendance_record_duplicate() {
     let context = tc.as_verification_context();
 
     // First recording succeeds
-    let result1 = record_attendance_verified(&mut conn, &context, "req-001");
+    let result1 = record_attendance_verified(&mut conn, &context);
     assert!(
         matches!(result1, Ok(AttendanceRecordResult::Recorded { .. })),
         "First recording should succeed"
     );
 
     // Second recording with same attendee/session but different request_id is a duplicate
-    let result2 = record_attendance_verified(&mut conn, &context, "req-002");
+    let result2 = record_attendance_verified(&mut conn, &context);
     match result2 {
         Ok(AttendanceRecordResult::DuplicateAttendance { attendee_id: dup_id, session_id: dup_session }) => {
             assert_eq!(dup_id, attendee_id);
@@ -3140,7 +3214,7 @@ fn test_attendance_record_expired_challenge() {
     store_challenge(&mut conn, session_id, &response).unwrap();
 
     let attendance_message = build_attend_message(
-        workstation_id, session_id, challenge_id, attendee_id, device_id, past,
+        workstation_id, session_id, challenge_id, attendee_id, device_id, past, "req-expired",
     );
     let attendance_sig = device_signing_key.sign(attendance_message.as_bytes());
     let attendance_sig_b64 = base64_encode(&attendance_sig.to_bytes());
@@ -3155,9 +3229,10 @@ fn test_attendance_record_expired_challenge() {
         attendee_signature: &attendance_sig_b64,
         attendee_device_public_key: &device_pub_b64,
         hmac_secret: &hmac_secret,
+        request_id: "req-001",
     };
 
-    let result = record_attendance_verified(&mut conn, &context, "req-expired");
+    let result = record_attendance_verified(&mut conn, &context);
     match result {
         Ok(AttendanceRecordResult::InvalidChallenge { reason }) => {
             assert!(
@@ -3228,7 +3303,7 @@ fn test_attendance_record_invalidated_challenge() {
     invalidate_challenges_for_session(&mut conn, session_id).unwrap();
 
     let attendance_message = build_attend_message(
-        workstation_id, session_id, challenge_id, attendee_id, device_id, now,
+        workstation_id, session_id, challenge_id, attendee_id, device_id, now, "req-001",
     );
     let attendance_sig = device_signing_key.sign(attendance_message.as_bytes());
     let attendance_sig_b64 = base64_encode(&attendance_sig.to_bytes());
@@ -3243,9 +3318,10 @@ fn test_attendance_record_invalidated_challenge() {
         attendee_signature: &attendance_sig_b64,
         attendee_device_public_key: &device_pub_b64,
         hmac_secret: &hmac_secret,
+        request_id: "req-001",
     };
 
-    let result = record_attendance_verified(&mut conn, &context, "req-invalidated");
+    let result = record_attendance_verified(&mut conn, &context);
     match result {
         Ok(AttendanceRecordResult::InvalidChallenge { reason }) => {
             assert!(
@@ -3289,7 +3365,7 @@ fn test_attendance_record_paused_session() {
 
     let context = tc.as_verification_context();
 
-    let result = record_attendance_verified(&mut conn, &context, "req-paused");
+    let result = record_attendance_verified(&mut conn, &context);
     match result {
         Ok(AttendanceRecordResult::SessionNotInProgress { status }) => {
             assert_eq!(status, "Paused");
@@ -3329,7 +3405,7 @@ fn test_attendance_record_completed_session() {
 
     let context = tc.as_verification_context();
 
-    let result = record_attendance_verified(&mut conn, &context, "req-completed");
+    let result = record_attendance_verified(&mut conn, &context);
     match result {
         Ok(AttendanceRecordResult::SessionNotInProgress { status }) => {
             assert_eq!(status, "Completed");
@@ -3370,7 +3446,7 @@ fn test_attendance_record_cancelled_session() {
 
     let context = tc.as_verification_context();
 
-    let result = record_attendance_verified(&mut conn, &context, "req-cancelled");
+    let result = record_attendance_verified(&mut conn, &context);
     match result {
         Ok(AttendanceRecordResult::SessionNotInProgress { status }) => {
             assert_eq!(status, "Cancelled");
@@ -3408,7 +3484,7 @@ fn test_attendance_record_revoked_device() {
 
     let context = tc.as_verification_context();
 
-    let result = record_attendance_verified(&mut conn, &context, "req-revoked");
+    let result = record_attendance_verified(&mut conn, &context);
     match result {
         Ok(AttendanceRecordResult::InvalidDevice { reason }) => {
             assert!(
@@ -3477,7 +3553,7 @@ fn test_attendance_record_unregistered_device() {
     store_challenge(&mut conn, session_id, &response).unwrap();
 
     let attendance_message = build_attend_message(
-        workstation_id, session_id, challenge_id, attendee_id, device_id, now,
+        workstation_id, session_id, challenge_id, attendee_id, device_id, now, "req-001",
     );
     let attendance_sig = device_signing_key.sign(attendance_message.as_bytes());
     let attendance_sig_b64 = base64_encode(&attendance_sig.to_bytes());
@@ -3492,9 +3568,10 @@ fn test_attendance_record_unregistered_device() {
         attendee_signature: &attendance_sig_b64,
         attendee_device_public_key: &device_pub_b64,
         hmac_secret: &hmac_secret,
+        request_id: "req-001",
     };
 
-    let result = record_attendance_verified(&mut conn, &context, "req-unregistered");
+    let result = record_attendance_verified(&mut conn, &context);
     match result {
         Ok(AttendanceRecordResult::InvalidDevice { reason }) => {
             assert!(
@@ -3564,7 +3641,7 @@ fn test_attendance_record_ineligible_attendee() {
     store_challenge(&mut conn, session_id, &response).unwrap();
 
     let attendance_message = build_attend_message(
-        workstation_id, session_id, challenge_id, attendee_id, device_id, now,
+        workstation_id, session_id, challenge_id, attendee_id, device_id, now, "req-001",
     );
     let attendance_sig = device_signing_key.sign(attendance_message.as_bytes());
     let attendance_sig_b64 = base64_encode(&attendance_sig.to_bytes());
@@ -3579,9 +3656,10 @@ fn test_attendance_record_ineligible_attendee() {
         attendee_signature: &attendance_sig_b64,
         attendee_device_public_key: &device_pub_b64,
         hmac_secret: &hmac_secret,
+        request_id: "req-001",
     };
 
-    let result = record_attendance_verified(&mut conn, &context, "req-ineligible");
+    let result = record_attendance_verified(&mut conn, &context);
     match result {
         Ok(AttendanceRecordResult::IneligibleAttendee { attendee_id: ineligible_id }) => {
             assert_eq!(ineligible_id, attendee_id);
@@ -3623,7 +3701,7 @@ fn test_attendance_record_invalid_signature() {
     let wrong_sig_b64 = base64_encode(&wrong_sig.to_bytes());
     context.attendee_signature = &wrong_sig_b64;
 
-    let result = record_attendance_verified(&mut conn, &context, "req-badsig");
+    let result = record_attendance_verified(&mut conn, &context);
     match result {
         Ok(AttendanceRecordResult::InvalidChallenge { reason }) => {
             assert!(
@@ -3662,14 +3740,14 @@ fn test_attendance_record_database_rollback() {
     );
     let context = tc.as_verification_context();
 
-    let result1 = record_attendance_verified(&mut conn, &context, "req-rollback-1");
+    let result1 = record_attendance_verified(&mut conn, &context);
     assert!(
         matches!(result1, Ok(AttendanceRecordResult::Recorded { .. })),
         "First recording should succeed"
     );
 
     // Second attempt should be a duplicate and should NOT insert a second record
-    let result2 = record_attendance_verified(&mut conn, &context, "req-rollback-2");
+    let result2 = record_attendance_verified(&mut conn, &context);
     match result2 {
         Ok(AttendanceRecordResult::DuplicateAttendance { .. }) => {}
         other => panic!("Expected DuplicateAttendance, got {:?}", other),
@@ -3743,14 +3821,14 @@ fn test_attendance_record_concurrent_submissions() {
     let context = tc.as_verification_context();
 
     // First submission succeeds
-    let result1 = record_attendance_verified(&mut conn, &context, "req-concurrent-1");
+    let result1 = record_attendance_verified(&mut conn, &context);
     assert!(
         matches!(result1, Ok(AttendanceRecordResult::Recorded { .. })),
         "First concurrent submission should succeed"
     );
 
     // Second submission with same attendee/session is a duplicate
-    let result2 = record_attendance_verified(&mut conn, &context, "req-concurrent-2");
+    let result2 = record_attendance_verified(&mut conn, &context);
     match result2 {
         Ok(AttendanceRecordResult::DuplicateAttendance { .. }) => {}
         other => panic!(
@@ -3785,7 +3863,7 @@ fn test_attendance_record_modified_signed_request_id() {
     );
 
     // First submission succeeds
-    let result1 = record_attendance_verified(&mut conn, &tc.as_verification_context(), "req-orig");
+    let result1 = record_attendance_verified(&mut conn, &tc.as_verification_context());
     assert!(
         matches!(result1, Ok(AttendanceRecordResult::Recorded { .. })),
         "First submission should succeed"
@@ -3794,7 +3872,7 @@ fn test_attendance_record_modified_signed_request_id() {
     // Second submission with modified request_id is still a duplicate
     // (request_id is not in the signed message, but duplicate attendance
     //  check on session_id + attendee_id still catches it)
-    let result2 = record_attendance_verified(&mut conn, &tc.as_verification_context(), "req-modified");
+    let result2 = record_attendance_verified(&mut conn, &tc.as_verification_context());
     match result2 {
         Ok(AttendanceRecordResult::DuplicateAttendance { .. }) => {}
         other => panic!(
@@ -3832,7 +3910,7 @@ fn test_attendance_record_persistence_after_reopen() {
         );
         let context = tc.as_verification_context();
 
-        let result = record_attendance_verified(&mut conn, &context, "req-persist-1");
+        let result = record_attendance_verified(&mut conn, &context);
         assert!(
             matches!(result, Ok(AttendanceRecordResult::Recorded { .. })),
             "First recording should succeed"
@@ -3914,7 +3992,7 @@ fn test_attendance_record_database_failure_no_false_success() {
     store_challenge(&mut conn, session_id, &response).unwrap();
 
     let attendance_message = build_attend_message(
-        workstation_id, session_id, challenge_id, attendee_id, device_id, past,
+        workstation_id, session_id, challenge_id, attendee_id, device_id, past, "req-expired",
     );
     let attendance_sig = device_signing_key.sign(attendance_message.as_bytes());
     let attendance_sig_b64 = base64_encode(&attendance_sig.to_bytes());
@@ -3929,9 +4007,10 @@ fn test_attendance_record_database_failure_no_false_success() {
         attendee_signature: &attendance_sig_b64,
         attendee_device_public_key: &device_pub_b64,
         hmac_secret: &hmac_secret,
+        request_id: "req-001",
     };
 
-    let result = record_attendance_verified(&mut conn, &expired_context, "req-fail");
+    let result = record_attendance_verified(&mut conn, &expired_context);
     match result {
         Ok(AttendanceRecordResult::InvalidChallenge { reason }) => {
             assert!(
@@ -3961,3 +4040,358 @@ fn test_attendance_record_database_failure_no_false_success() {
 
 
 
+
+#[test]
+fn test_recording_enforces_signed_location_for_configured_session() {
+    use crate::database::session_location::{LocationRejection, SessionLocation};
+
+    let (_temp_dir, db_path) = temp_db_path();
+    let mut conn = init_test_schema(open_test_db(&db_path));
+    let now = Utc::now().timestamp();
+    let tc = build_valid_context(
+        &mut conn,
+        "WS-TEST",
+        "SESS-LOCATION",
+        "challenge-1",
+        "ATT-001",
+        "DEV-001",
+        now,
+    );
+    SessionLocation {
+        latitude: 5.6,
+        longitude: -0.2,
+        radius_meters: 100.0,
+    }
+    .save(&conn, &tc.session_id)
+    .unwrap();
+
+    assert!(matches!(
+        record_attendance_verified(&mut conn, &tc.as_verification_context()).unwrap(),
+        AttendanceRecordResult::LocationRejected {
+            reason: LocationRejection::Required
+        }
+    ));
+
+    let signing_key = SigningKey::from(&[42; 32]);
+    let cases = [
+        (now, "5.61|-0.2|5", LocationRejection::OutsideRadius),
+        (now, "5.6|-0.2|120", LocationRejection::InsufficientAccuracy),
+        (now - 90, "5.6|-0.2|5", LocationRejection::Stale),
+        (now, "NaN|-0.2|5", LocationRejection::Invalid),
+    ];
+    for (fix_time, fix, expected) in cases {
+        let message = format!(
+            "rcq:attend:v3|WS-TEST|SESS-LOCATION|challenge-1|ATT-001|DEV-001|{}|{}|{}",
+            fix_time, tc.request_id, fix
+        );
+        let signature = base64_encode(&signing_key.sign(message.as_bytes()).to_bytes());
+        let context = VerificationContext {
+            attendee_message: &message,
+            attendee_signature: &signature,
+            ..tc.as_verification_context()
+        };
+        assert!(matches!(
+            record_attendance_verified(&mut conn, &context).unwrap(),
+            AttendanceRecordResult::LocationRejected { reason } if reason == expected
+        ));
+    }
+
+    let message = format!(
+        "{}|5.6|-0.2|5",
+        tc.attendance_message
+            .replacen("rcq:attend:v2", "rcq:attend:v3", 1)
+    );
+    let signature = base64_encode(&signing_key.sign(message.as_bytes()).to_bytes());
+    let context = VerificationContext {
+        attendee_message: &message,
+        attendee_signature: &signature,
+        ..tc.as_verification_context()
+    };
+    assert!(matches!(
+        record_attendance_verified(&mut conn, &context).unwrap(),
+        AttendanceRecordResult::Recorded { .. }
+    ));
+}
+
+#[test]
+fn test_attendance_requires_the_enrolled_device_key() {
+    let (_temp_dir, db_path) = temp_db_path();
+    let mut conn = init_test_schema(open_test_db(&db_path));
+    let tc = build_valid_context(
+        &mut conn,
+        "WS-TEST",
+        "SESS-KEY",
+        "challenge-1",
+        "ATT-001",
+        "DEV-001",
+        Utc::now().timestamp(),
+    );
+
+    // Rotate the stored device key. The existing proof must no longer verify.
+    let replacement = SigningKey::from(&[43; 32]).verifying_key();
+    conn.execute(
+        "UPDATE attendee_devices SET device_public_key = ?1 WHERE device_id = 'DEV-001'",
+        [base64_encode(&replacement.to_bytes())],
+    )
+    .unwrap();
+
+    let verification = verify_attendance_message(&conn, tc.as_verification_context()).unwrap();
+    assert!(!verification.valid);
+    assert!(matches!(
+        record_attendance_verified(&mut conn, &tc.as_verification_context()).unwrap(),
+        AttendanceRecordResult::InvalidChallenge { .. }
+    ));
+}
+
+#[test]
+fn delete_section_keeps_shared_attendees_and_protects_sessions() {
+    use crate::database::sections::{self, SectionInput};
+
+    let mut conn = init_test_schema(Connection::open_in_memory().unwrap());
+    conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+    let section = |name: &str| SectionInput {
+        name: name.into(), code: String::new(), description: String::new(), registration_fields: None,
+    };
+    let removable = sections::save(&conn, None, section("Removable")).unwrap();
+    let protected = sections::save(&conn, None, section("Protected")).unwrap();
+    conn.execute(
+        "INSERT INTO attendees (id, attendee_code, full_name, email, registration_date, created_at)
+         VALUES ('shared', 'ATT-1', 'Shared attendee', '', '2026-12-05', '2026-12-05')",
+        [],
+    ).unwrap();
+    for id in [&removable, &protected] {
+        conn.execute(
+            "INSERT INTO section_attendees (section_id, attendee_id) VALUES (?1, 'shared')", [id],
+        ).unwrap();
+    }
+    conn.execute(
+        "INSERT INTO sessions (id, section_id, name, date, start_time, status, created_at)
+         VALUES ('session', ?1, 'Saved session', '2026-12-05', '10:00', 'Completed', '2026-12-05')",
+        [&protected],
+    ).unwrap();
+
+    assert!(sections::delete(&mut conn, &protected).unwrap_err().contains("has sessions"));
+    assert_eq!(sections::roster(&conn, &protected).unwrap().len(), 1);
+    sections::delete(&mut conn, &removable).unwrap();
+    sections::delete(&mut conn, &removable).unwrap();
+    assert!(sections::roster(&conn, &removable).unwrap().is_empty());
+    assert!(sections::save(&conn, Some(removable), section("Stale edit")).is_err());
+    let sections = sections::list(&conn).unwrap();
+    assert_eq!(sections.len(), 1);
+    assert_eq!(sections[0].id, protected);
+    assert_eq!(sections[0].attendee_count, 1);
+    assert_eq!(conn.query_row("SELECT COUNT(*) FROM sessions", [], |row| row.get::<_, i64>(0)).unwrap(), 1);
+}
+
+#[test]
+fn section_roster_and_session_snapshot_survive_reopen() {
+    use crate::database::sections::{self, SectionInput};
+    let (_temp, path) = temp_db_path();
+    let conn = init_test_schema(open_test_db(&path));
+    let section_a = sections::save(&conn, None, SectionInput {
+        registration_fields: None,
+        name: "Computer Science A".into(), code: "CS-A".into(), description: String::new(),
+    }).unwrap();
+    let section_b = sections::save(&conn, None, SectionInput {
+        registration_fields: None,
+        name: "Computer Science B".into(), code: "CS-B".into(), description: String::new(),
+    }).unwrap();
+
+    let mut attendees = AttendeeRepository::from_connection(conn);
+    let person = Attendee {
+        id: String::new(), attendee_code: "CS-A-1".into(), full_name: "Sample Attendee".into(),
+        email: String::new(), phone: None, organisation: None, department: None,
+        status: "Active".into(), registration_date: "2026-12-05".into(),
+        created_at: String::new(), updated_at: None,
+    };
+    assert!(attendees.create_attendee_in_section(&person, Some("missing")).is_err());
+    let person = attendees.create_attendee_in_section(&person, Some(&section_a)).unwrap();
+    assert_eq!(sections::roster(&attendees.conn, &section_a).unwrap().len(), 1);
+    assert!(sections::roster(&attendees.conn, &section_b).unwrap().is_empty());
+
+    let csv_path = path.with_file_name("section-b.csv");
+    std::fs::write(&csv_path, "Full Name,Attendee ID\nManual Check-in,\nAbsent Person,ATT-1001\nExcluded Person,\n").unwrap();
+    let csv_path = csv_path.to_str().unwrap();
+    let preview = attendees.preview_csv_import(csv_path).unwrap();
+    assert_eq!(preview.valid_records.iter().filter(|row| row.attendee_code.is_empty()).count(), 2);
+    let imported = attendees.confirm_csv_import_in_section(csv_path, "skip", &[], Some(&section_b)).unwrap();
+    assert_eq!(imported.imported, 3);
+    let roster = sections::roster(&attendees.conn, &section_b).unwrap();
+    let checkin = &roster.iter().find(|entry| entry.attendee.full_name == "Manual Check-in").unwrap().attendee;
+    let absent = &roster.iter().find(|entry| entry.attendee.full_name == "Absent Person").unwrap().attendee;
+    let excluded = &roster.iter().find(|entry| entry.attendee.full_name == "Excluded Person").unwrap().attendee;
+    assert_eq!(absent.attendee_code, "ATT-1001");
+    assert_ne!(checkin.attendee_code, excluded.attendee_code);
+    assert!(checkin.attendee_code.starts_with("ATT-") && excluded.attendee_code.starts_with("ATT-"));
+    assert_eq!(sections::roster(&attendees.conn, &section_a).unwrap().len(), 1);
+
+    let mut sessions = SessionRepository::from_connection(attendees.conn);
+    use crate::database::session_repository::SessionSetup;
+    let template = Session {
+        expected_attendees: Some(35),
+        id: String::new(), name: "Week 1 Lecture".into(), description: None,
+        date: "2026-12-05".into(), start_time: "10:00".into(), end_time: None,
+        location: None, status: "Scheduled".into(), created_at: String::new(), updated_at: None,
+    };
+    let valid = crate::database::session_location::SessionLocation { latitude: 5.61, longitude: -0.19, radius_meters: 120.0 };
+    let invalid = crate::database::session_location::SessionLocation { radius_meters: 0.0, ..valid };
+    let selected = vec![checkin.id.clone(), absent.id.clone()];
+    assert!(sessions.save_with_setup(&template, Some(&section_b), false,
+        &SessionSetup { location: Some(invalid), attendee_ids: Some(selected.clone()) }).is_err());
+    assert!(sessions.list_sessions_in_section(Some(&section_b)).unwrap().is_empty());
+    let mut session = sessions.create_session_in_section(&template, Some(&section_b)).unwrap();
+    assert_eq!(session.expected_attendees, Some(35));
+    session.expected_attendees = Some(38);
+    assert!(sessions.record_manual_checkin(&session.id, &checkin.id).is_err());
+    let draft_ids = sessions.get_session_attendees(&session.id).unwrap().into_iter().map(|attendee| attendee.id).collect::<Vec<_>>();
+    assert!(sessions.save_with_setup(&session, None, true,
+        &SessionSetup { location: Some(crate::database::session_location::SessionLocation { ..valid }), attendee_ids: Some(vec![person.id.clone()]) }).is_err());
+    let unchanged = sessions.get_session(&session.id).unwrap().unwrap();
+    assert_eq!(unchanged.status, "Scheduled");
+    assert_eq!(unchanged.expected_attendees, Some(35));
+    let unchanged_ids = sessions.get_session_attendees(&session.id).unwrap().into_iter().map(|attendee| attendee.id).collect::<Vec<_>>();
+    assert_eq!(unchanged_ids, draft_ids);
+    assert!(crate::database::session_location::SessionLocation::load(&sessions.conn, &session.id).unwrap().is_none());
+    session = sessions.save_with_setup(&session, None, true,
+        &SessionSetup { location: Some(valid), attendee_ids: Some(selected.clone()) }).unwrap();
+    drop(sessions);
+    let mut sessions = SessionRepository::from_connection(open_test_db(&path));
+    let mut saved_selection = sessions.get_session_eligibility_selection(&session.id).unwrap().unwrap();
+    saved_selection.sort();
+    let mut sorted_selected = selected.clone();
+    sorted_selected.sort();
+    assert_eq!(saved_selection, sorted_selected);
+    sessions.start_section_session(&session.id).unwrap();
+    assert!(sessions.start_section_session(&session.id).is_err());
+    let saved = crate::database::session_location::SessionLocation::load(&sessions.conn, &session.id).unwrap().unwrap();
+    assert_eq!(saved.radius_meters, 120.0);
+    let tx = sessions.conn.transaction().unwrap();
+    crate::database::session_location::SessionLocation::replace(&tx, &session.id, None).unwrap();
+    tx.commit().unwrap();
+    assert!(crate::database::session_location::SessionLocation::load(&sessions.conn, &session.id).unwrap().is_none());
+    assert!(sessions.set_session_attendees(&session.id, &[]).is_err());
+    assert!(sessions.record_manual_checkin(&session.id, &person.id).is_err());
+    assert!(sessions.record_manual_checkin(&session.id, &excluded.id).is_err());
+    assert!(sessions.record_manual_checkin(&session.id, &checkin.id).unwrap());
+    assert!(!sessions.record_manual_checkin(&session.id, &checkin.id).unwrap());
+    sessions.change_session_status(&session.id, "Paused").unwrap();
+    assert!(sessions.record_manual_checkin(&session.id, &absent.id).is_err());
+    sessions.change_session_status(&session.id, "In Progress").unwrap();
+    sessions.change_session_status(&session.id, "Completed").unwrap();
+    assert!(sessions.record_manual_checkin(&session.id, &absent.id).is_err());
+
+    let mut attendees = AttendeeRepository::from_connection(sessions.conn);
+    assert!(attendees.delete_attendee(&absent.id).is_err());
+    let mut inactive = absent.clone();
+    inactive.status = "Inactive".into();
+    attendees.update_attendee(&inactive).unwrap();
+    attendees.conn.execute("DELETE FROM section_attendees WHERE attendee_id = ?1", [&absent.id]).unwrap();
+    drop(attendees);
+
+    let mut reopened = SessionRepository::from_connection(open_test_db(&path));
+    let results = reopened.list_sessions_in_section(Some(&section_b)).unwrap();
+    assert_eq!(results.len(), 1);
+    assert_eq!(results[0].status, "Completed");
+    assert_eq!(results[0].expected_attendees, Some(38));
+    assert_eq!(reopened.get_session_attendance_stats(&session.id).unwrap(), (2, 1, 1, 50.0));
+    let saved_attendees = reopened.get_session_attendees(&session.id).unwrap();
+    assert_eq!(saved_attendees.len(), 2);
+    assert!(saved_attendees.iter().any(|attendee| attendee.id == absent.id));
+    let records = reopened.get_attendance_records_by_session(&session.id).unwrap();
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].attendee_name, "Manual Check-in");
+    assert_eq!(records[0].source, "manual");
+    assert_eq!(reopened.get_eligible_not_checked_in(&session.id).unwrap()[0].id, absent.id);
+    assert!(sections::roster(&reopened.conn, &section_b).unwrap().iter().all(|entry| entry.attendee.id != absent.id));
+}
+
+#[test]
+fn play_uses_current_default_roster_and_preserves_explicit_empty_selection() {
+    use crate::database::session_repository::SessionSetup;
+    let mut conn = init_test_schema(Connection::open_in_memory().unwrap());
+    let section = crate::database::sections::save(&conn, None, crate::database::sections::SectionInput {
+        name: "Test section".into(), code: String::new(), description: String::new(), registration_fields: None,
+    }).unwrap();
+    let (default_id, custom_id) = ("default", "custom");
+    insert_session(&conn, default_id, "Default", "Scheduled");
+    insert_session(&conn, custom_id, "Custom", "Scheduled");
+    conn.execute("UPDATE sessions SET section_id = ?1", [&section]).unwrap();
+    let mut sessions = SessionRepository::from_connection(conn);
+    let custom = sessions.get_session(custom_id).unwrap().unwrap();
+    sessions.save_with_setup(&custom, None, true, &SessionSetup {
+        location: None, attendee_ids: Some(Vec::new()),
+    }).unwrap();
+    assert_eq!(sessions.get_session_eligibility_selection(default_id).unwrap(), None);
+    assert_eq!(sessions.get_session_eligibility_selection(custom_id).unwrap(), Some(Vec::new()));
+
+    insert_attendee(&sessions.conn, "late-joiner", "ATT-456", "Late joiner");
+    sessions.conn.execute("INSERT INTO section_attendees (section_id, attendee_id) VALUES (?1, 'late-joiner')", [&section]).unwrap();
+    sessions.start_section_session(default_id).unwrap();
+    sessions.start_section_session(custom_id).unwrap();
+    assert_eq!(sessions.get_session_attendees(default_id).unwrap()[0].id, "late-joiner");
+    assert!(sessions.get_session_attendees(custom_id).unwrap().is_empty());
+}
+
+#[test]
+fn attendance_source_migration_preserves_existing_records() {
+    let mut conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(
+        "CREATE TABLE schema_version (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL);
+         CREATE TABLE attendance_records (id TEXT PRIMARY KEY, request_id TEXT);
+         INSERT INTO attendance_records VALUES ('older-record', NULL), ('qr-record', 'signed-request');",
+    ).unwrap();
+    crate::database::schema::apply_migration_009(&mut conn).unwrap();
+    let mut query = conn.prepare("SELECT source FROM attendance_records ORDER BY id").unwrap();
+    let sources = query.query_map([], |row| row.get::<_, String>(0)).unwrap().collect::<Result<Vec<_>, _>>().unwrap();
+    assert_eq!(sources, ["legacy", "verified"]);
+}
+
+#[test]
+fn section_registration_fields_apply_to_manual_and_csv_registration() {
+    use crate::database::sections::{self, RegistrationField, SectionInput};
+    use RegistrationField::{AttendeeId, Email, Phone, Organisation};
+    let (_temp, path) = temp_db_path();
+    let conn = init_test_schema(open_test_db(&path));
+    let org = sections::save(&conn, None, SectionInput {
+        name: "Organisation meeting".into(), code: "ORG".into(), description: String::new(),
+        registration_fields: Some(vec![Organisation, Phone, Phone]),
+    }).unwrap();
+    let school = sections::save(&conn, None, SectionInput {
+        name: "School".into(), code: "SCH".into(), description: String::new(),
+        registration_fields: Some(vec![AttendeeId, Email, Phone]),
+    }).unwrap();
+    let fields = sections::registration_fields(&conn, &org).unwrap().unwrap();
+    assert_eq!(fields, vec![Phone, Organisation]);
+    let mut attendee = Attendee {
+        id: String::new(), attendee_code: "IGNORE-ME".into(), full_name: "Registered offline".into(),
+        email: "unused@example.com".into(), phone: None, organisation: Some("Local group".into()),
+        department: Some("Not collected".into()), status: "Active".into(),
+        registration_date: "2026-12-05".into(), created_at: String::new(), updated_at: None,
+    };
+    assert!(sections::apply_registration_fields(&mut attendee, &fields).unwrap_err().contains("Phone number"));
+    attendee.phone = Some("+233 555 0100".into());
+    sections::apply_registration_fields(&mut attendee, &fields).unwrap();
+    assert!(attendee.email.is_empty() && attendee.attendee_code.is_empty() && attendee.department.is_none());
+    let mut attendees = AttendeeRepository::from_connection(conn);
+    let registered = attendees.create_attendee_in_section(&attendee, Some(&org)).unwrap();
+    assert!(registered.attendee_code.starts_with("ATT-"));
+
+    let csv = path.with_file_name("registration-fields.csv");
+    std::fs::write(&csv, "Full Name,Contact Number,Organisation,Email\nImported attendee,5550101,Local group,unused@example.com\nMissing phone,,Local group,\n").unwrap();
+    let csv = csv.to_str().unwrap();
+    let preview = attendees.preview_csv_import_in_section(csv, Some(&org)).unwrap();
+    assert_eq!(preview.valid_records.len(), 1);
+    assert_eq!(preview.invalid_records.len(), 1);
+    assert!(preview.valid_records[0].email.is_empty());
+    assert!(preview.valid_records[0].attendee_code.is_empty());
+    let import = attendees.confirm_csv_import_in_section(csv, "skip", &[], Some(&org)).unwrap();
+    assert_eq!((import.imported, import.errors), (1, 1));
+    assert_eq!(attendees.preview_csv_import_in_section(csv, Some(&school)).unwrap().invalid_records.len(), 2);
+    assert!(sections::roster(&attendees.conn, &school).unwrap().is_empty());
+    drop(attendees);
+    let reopened = open_test_db(&path);
+    assert_eq!(sections::registration_fields(&reopened, &org).unwrap(), Some(fields));
+    let roster = sections::roster(&reopened, &org).unwrap();
+    assert_eq!(roster.len(), 2);
+    assert!(roster.iter().all(|row| row.attendee.email.is_empty()));
+}

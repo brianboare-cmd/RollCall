@@ -12,12 +12,18 @@
 //!
 //! ## Signed Message Encoding (Domain Separation)
 //!
-//! All signed attendance messages use the canonical format:
-//!   rcq:attend:v1|<workstation_id>|<session_id>|<challenge_id>|<attendee_id>|<device_id>|<timestamp>
+//! Version 2 signed attendance messages use the canonical format:
+//!   rcq:attend:v2|<workstation_id>|<session_id>|<challenge_id>|<attendee_id>|<device_id>|<timestamp>|<request_id>
 //!
 //! The <challenge_id> field binds the attendance proof to a specific QR
 //! challenge, preventing a signature captured under one challenge from being
 //! replayed against a different challenge for the same session/attendee/device.
+//! The <request_id> field binds the attendance proof to a specific client
+//! request, preventing request ID substitution and replay attacks.
+//!
+//! For location-enabled check-ins, v3 uses the same fields as v2 followed by
+//! |<latitude>|<longitude>|<horizontal_accuracy_meters>. In v3 the signed
+//! timestamp is the phone location fix time in Unix seconds.
 //!
 //! Canonical serialization uses pipe-separated fields with no escaping. Field
 //! values containing a pipe character are rejected.
@@ -29,13 +35,15 @@
 //!   - Workstation binding prevents cross-workstation replay
 //!   - Session binding prevents cross-session replay
 //!   - Challenge binding prevents cross-challenge replay
+//!   - Request ID binding prevents request ID substitution attacks
 //!   - Challenge existence and active state verified in persistent storage
 //!   - Session status (In Progress) verified in persistent storage
 //!   - Device revocation checked
 //!   - Frozen eligibility checked (only eligible attendees can check in)
 //!   - Duplicate attendance prevented (one check-in per attendee per session)
-//!   - Does NOT automatically insert attendance records (Phase 3+)
+//!   - Attendance recording verifies and inserts within one transaction
 
+use crate::database::session_location::{LocationRejection, SessionLocation};
 use crate::database::qr_challenge::{
     canonical_payload_json, verify_payload, QrChallengePayload, QR_PROTOCOL_VERSION,
 };
@@ -47,6 +55,9 @@ use rusqlite::OptionalExtension;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
+
+// Attendance message protocol version. Version 2 adds request_id binding.
+pub const ATTENDANCE_MESSAGE_VERSION: u8 = 2;
 
 // ============================================================================
 // Verification Models
@@ -89,11 +100,42 @@ pub enum AttendanceRecordResult {
     SessionNotInProgress { status: String },
     /// The request ID was already processed (replay attack).
     ReplayedRequest { request_id: String },
+    LocationRejected { reason: LocationRejection },
     /// A database error occurred.
     DatabaseError { reason: String },
 }
 
 /// Verification context for attendance messages.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AttendanceProof {
+    pub session_id: String,
+    pub challenge_id: String,
+    pub challenge_payload: String,
+    pub challenge_signature: String,
+    pub attendee_message: String,
+    pub attendee_signature: String,
+    pub attendee_device_public_key: String,
+    pub request_id: String,
+}
+
+impl AttendanceProof {
+    pub fn context<'a>(&'a self, workstation_id: &'a str, hmac_secret: &'a [u8]) -> VerificationContext<'a> {
+        VerificationContext {
+            workstation_id,
+            session_id: &self.session_id,
+            challenge_id: &self.challenge_id,
+            challenge_payload: &self.challenge_payload,
+            challenge_signature: &self.challenge_signature,
+            attendee_message: &self.attendee_message,
+            attendee_signature: &self.attendee_signature,
+            attendee_device_public_key: &self.attendee_device_public_key,
+            hmac_secret,
+            request_id: &self.request_id,
+        }
+    }
+}
+
+/// Borrowed context with trusted workstation credentials.
 pub struct VerificationContext<'a> {
     pub workstation_id: &'a str,
     pub session_id: &'a str,
@@ -104,6 +146,7 @@ pub struct VerificationContext<'a> {
     pub attendee_signature: &'a str,
     pub attendee_device_public_key: &'a str,
     pub hmac_secret: &'a [u8],
+    pub request_id: &'a str,
 }
 
 /// Registered attendee device (lightweight view for verification).
@@ -130,13 +173,14 @@ pub struct DeviceView {
 ///   5. Session is currently In Progress
 ///   6. Challenge is bound to the correct workstation and session
 ///   7. Attendee signature binds to the exact challenge ID (challenge binding)
-///   8. Attendee device public key is valid
-///   9. Attendee device signature is valid (Ed25519 proof-of-possession)
-///   10. Attendee device remains registered and active
-///   11. Attendee is eligible for the session (frozen eligibility)
-///   12. No duplicate attendance record exists
+///   8. Attendee signature binds to the exact request ID (request ID binding)
+///   9. Attendee device public key is valid
+///   10. Attendee device signature is valid (Ed25519 proof-of-possession)
+///   11. Attendee device remains registered and active
+///   12. Attendee is eligible for the session (frozen eligibility)
+///   13. No duplicate attendance record exists
 ///
-/// Does NOT insert an attendance record - that is Phase 3+.
+/// Verifies an attendance request without inserting a record.
 pub fn verify_attendance_message(
     conn: &Connection,
     context: VerificationContext<'_>,
@@ -255,11 +299,12 @@ pub fn verify_attendance_message(
         return Ok(result);
     }
 
-    // Step 2: Parse and verify attendee signature (Ed25519)
+    // Step 2: Parse and verify attendee signature (Ed25519).
     // The attendance message format:
-    //   rcq:attend:v1|<workstation_id>|<session_id>|<challenge_id>|<attendee_id>|<device_id>|<timestamp>
+    //   rcq:attend:v2|<workstation_id>|<session_id>|<challenge_id>|<attendee_id>|<device_id>|<timestamp>|<request_id>
     let message_parts: Vec<&str> = context.attendee_message.split('|').collect();
-    if message_parts.len() != 7 || message_parts[0] != "rcq:attend:v1" {
+    if !matches!(message_parts.as_slice(), ["rcq:attend:v2", _, _, _, _, _, _, _]
+        | ["rcq:attend:v3", _, _, _, _, _, _, _, _, _, _]) {
         result.reason = Some("Invalid attendance message format".to_string());
         return Ok(result);
     }
@@ -267,8 +312,8 @@ pub fn verify_attendance_message(
     let msg_workstation_id = message_parts[1];
     let msg_session_id = message_parts[2];
     let msg_challenge_id = message_parts[3];
-    let msg_attendee_id = message_parts[4];
     let msg_device_id = message_parts[5];
+    let msg_request_id = message_parts[7];
 
     // Verify workstation binding
     if msg_workstation_id != context.workstation_id {
@@ -294,39 +339,32 @@ pub fn verify_attendance_message(
         return Ok(result);
     }
 
-    // Verify device signature — the signed message includes the challenge hash
-    // so a signature captured under one challenge cannot be replayed against another
-    let pub_bytes = base64_decode(context.attendee_device_public_key)
-        .map_err(|e| format!("Invalid device public key: {}", e))?;
-    let device_public_key: VerifyingKey = pub_bytes.as_slice()
-        .try_into()
-        .map_err(|_| "Invalid Ed25519 public key length".to_string())?;
-
-    let sig_bytes = base64_decode(context.attendee_signature)
-        .map_err(|e| format!("Invalid signature: {}", e))?;
-    let signature: EdSignature = sig_bytes.as_slice()
-        .try_into()
-        .map_err(|_| "Invalid signature length".to_string())?;
-
-    if device_public_key.verify(context.attendee_message.as_bytes(), &signature).is_err() {
-        result.reason = Some("Attendee device signature verification failed".to_string());
+    // Verify request ID binding — signature must reference this exact request ID
+    if msg_request_id != context.request_id {
+        result.reason = Some(
+            "Attendance message request ID does not match context request ID".to_string(),
+        );
         return Ok(result);
     }
 
-    // Step 3: Check device revocation status
-    let device = get_device_by_id(conn, msg_device_id)
-        .map_err(|e| format!("Failed to look up device: {}", e))?;
+    let Some(device) = get_device_by_id(conn, msg_device_id)? else {
+        result.reason = Some("Device not registered".into());
+        return Ok(result);
+    };
+    if !device.is_active || device.workstation_id != context.workstation_id {
+        result.reason = Some("Device has been revoked or belongs to a different workstation".into());
+        return Ok(result);
+    }
+    if !verify_device_signature(&device.device_public_key, context.attendee_message, context.attendee_signature)? {
+        result.reason = Some("Attendee device signature verification failed".into());
+        return Ok(result);
+    }
+    result.device_id = Some(device.device_id);
+    let msg_attendee_id = device.attendee_id.as_str();
 
-    match device {
-        Some(d) => {
-            if !d.is_active {
-                result.reason = Some("Device has been revoked".to_string());
-                return Ok(result);
-            }
-            result.device_id = Some(msg_device_id.to_string());
-        }
-        None => {
-            result.reason = Some("Device not registered".to_string());
+    if let Some(location) = SessionLocation::load(conn, context.session_id).map_err(|err| err.to_string())? {
+        if let Err(reason) = location.check(&message_parts, now) {
+            result.reason = Some(reason.message().into());
             return Ok(result);
         }
     }
@@ -364,25 +402,23 @@ pub fn verify_attendance_message(
 /// change between verification and insertion.
 ///
 /// Attendee identity is resolved from the registered device record, not from
-/// any client-supplied attendee ID. The request_id is checked for uniqueness
-/// to prevent replay attacks; it is not embedded in the signed attendance
-/// message (the signed message covers workstation, session, challenge,
-/// attendee, device, and timestamp fields). Duplicate attendance prevention
-/// is enforced by the UNIQUE (session_id, attendee_id) constraint, which
-/// provides equivalent protection against request_id substitution attacks.
+/// any client-supplied attendee ID. The request_id is cryptographically bound
+/// to the signed attendance message (rcq:attend:v2), preventing request ID
+/// substitution and replay attacks at the signature level. Database uniqueness
+/// constraints on (session_id, attendee_id) and request_id provide additional
+/// independent protection.
 ///
 /// # Parameters
 /// - `conn`: A mutable database connection. The function begins and manages
 ///   its own transaction internally.
-/// - `context`: The verification context including challenge and signature data
-/// - `request_id`: Client-generated request ID for replay protection
+/// - `context`: The verification context including challenge, signature, and
+///   request_id data. The request_id must match the one in the signed message.
 ///
 /// Returns an `AttendanceRecordResult` indicating success or the specific
 /// failure reason.
 pub fn record_attendance_verified(
     conn: &mut Connection,
     context: &VerificationContext<'_>,
-    request_id: &str,
 ) -> Result<AttendanceRecordResult, String> {
     let now = Utc::now().timestamp();
     let checked_in_at = Utc::now().to_rfc3339();
@@ -501,7 +537,8 @@ pub fn record_attendance_verified(
 
     // Step 4: Parse and verify attendee signature (Ed25519).
     let message_parts: Vec<&str> = context.attendee_message.split('|').collect();
-    if message_parts.len() != 7 || message_parts[0] != "rcq:attend:v1" {
+    if !matches!(message_parts.as_slice(), ["rcq:attend:v2", _, _, _, _, _, _, _]
+        | ["rcq:attend:v3", _, _, _, _, _, _, _, _, _, _]) {
         tx.rollback().map_err(|e| e.to_string())?;
         return Ok(AttendanceRecordResult::InvalidChallenge {
             reason: "Invalid attendance message format".to_string(),
@@ -513,6 +550,7 @@ pub fn record_attendance_verified(
     let msg_challenge_id = message_parts[3];
     let _msg_attendee_id = message_parts[4]; // Not trusted - resolved from device below
     let msg_device_id = message_parts[5];
+    let msg_request_id = message_parts[7];
 
     // Verify workstation binding.
     if msg_workstation_id != context.workstation_id {
@@ -539,25 +577,12 @@ pub fn record_attendance_verified(
         });
     }
 
-    // Verify device signature.
-    let pub_bytes = base64_decode(context.attendee_device_public_key)
-        .map_err(|e| format!("Invalid device public key: {}", e))?;
-    let device_public_key: VerifyingKey = pub_bytes
-        .as_slice()
-        .try_into()
-        .map_err(|_| "Invalid Ed25519 public key length".to_string())?;
-
-    let sig_bytes = base64_decode(context.attendee_signature)
-        .map_err(|e| format!("Invalid signature: {}", e))?;
-    let signature: EdSignature = sig_bytes
-        .as_slice()
-        .try_into()
-        .map_err(|_| "Invalid signature length".to_string())?;
-
-    if device_public_key.verify(context.attendee_message.as_bytes(), &signature).is_err() {
+    // Verify request ID binding — must match the context request ID exactly,
+    // which was cryptographically signed by the device.
+    if msg_request_id != context.request_id {
         tx.rollback().map_err(|e| e.to_string())?;
         return Ok(AttendanceRecordResult::InvalidChallenge {
-            reason: "Attendee device signature verification failed".to_string(),
+            reason: "Attendance message request ID does not match context request ID".to_string(),
         });
     }
 
@@ -580,6 +605,23 @@ pub fn record_attendance_verified(
         return Ok(AttendanceRecordResult::InvalidDevice {
             reason: "Device has been revoked".to_string(),
         });
+    }
+
+    if device.workstation_id != context.workstation_id {
+        return Ok(AttendanceRecordResult::InvalidDevice {
+            reason: "Device belongs to a different workstation".into(),
+        });
+    }
+    if !verify_device_signature(&device.device_public_key, context.attendee_message, context.attendee_signature)? {
+        return Ok(AttendanceRecordResult::InvalidChallenge {
+            reason: "Attendee device signature verification failed".into(),
+        });
+    }
+
+    if let Some(location) = SessionLocation::load(&tx, context.session_id).map_err(|err| err.to_string())? {
+        if let Err(reason) = location.check(&message_parts, now) {
+            return Ok(AttendanceRecordResult::LocationRejected { reason });
+        }
     }
 
     // The attendee_id from the device record is authoritative.
@@ -606,11 +648,11 @@ pub fn record_attendance_verified(
         });
     }
 
-    // Step 8: Check for replayed request ID.
+    // Step 8: Check for replayed request ID (UNIQUE constraint on request_id).
     let existing_request: Option<String> = tx
         .query_row(
             "SELECT request_id FROM attendance_records WHERE request_id = ?1",
-            [request_id],
+            [context.request_id],
             |row| row.get(0),
         )
         .optional()
@@ -619,7 +661,7 @@ pub fn record_attendance_verified(
     if existing_request.is_some() {
         tx.rollback().map_err(|e| e.to_string())?;
         return Ok(AttendanceRecordResult::ReplayedRequest {
-            request_id: request_id.to_string(),
+            request_id: context.request_id.to_string(),
         });
     }
 
@@ -628,14 +670,14 @@ pub fn record_attendance_verified(
 
     tx.execute(
         "INSERT INTO attendance_records (
-            id, session_id, attendee_id, checked_in_at, request_id
-        ) VALUES (?1, ?2, ?3, ?4, ?5)",
+            id, session_id, attendee_id, checked_in_at, request_id, source
+        ) VALUES (?1, ?2, ?3, ?4, ?5, 'verified')",
         rusqlite::params![
             attendance_id,
             context.session_id,
             resolved_attendee_id,
             checked_in_at,
-            request_id
+            context.request_id
         ],
     )
     .map_err(|e| format!("Failed to insert attendance record: {}", e))?;
@@ -756,9 +798,11 @@ pub fn verify_workstation_identity(
 }
 
 /// Construct the domain-separated attendance message for signing.
-/// Format: rcq:attend:v1|<workstation_id>|<session_id>|<challenge_id>|<attendee_id>|<device_id>|<timestamp>
+/// Format: rcq:attend:v2|<workstation_id>|<session_id>|<challenge_id>|<attendee_id>|<device_id>|<timestamp>|<request_id>
 /// The challenge_id field binds the signature to a specific QR challenge,
 /// preventing replay of a signature captured under one challenge against another.
+/// The request_id field binds the signature to a specific client request,
+/// preventing request ID substitution attacks.
 pub fn build_attendance_message(
     workstation_id: &str,
     session_id: &str,
@@ -766,10 +810,11 @@ pub fn build_attendance_message(
     attendee_id: &str,
     device_id: &str,
     timestamp: i64,
+    request_id: &str,
 ) -> String {
     format!(
-        "rcq:attend:v1|{}|{}|{}|{}|{}|{}",
-        workstation_id, session_id, challenge_id, attendee_id, device_id, timestamp
+        "rcq:attend:v2|{}|{}|{}|{}|{}|{}|{}",
+        workstation_id, session_id, challenge_id, attendee_id, device_id, timestamp, request_id
     )
 }
 

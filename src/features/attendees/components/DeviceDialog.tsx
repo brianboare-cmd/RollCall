@@ -327,7 +327,7 @@ export default function DeviceDialog({
             )}
 
             {error && (
-              <div style={{ marginTop: 12, padding: 12, backgroundColor: "#fdecea", color: "#c42b29", border: "1px solid #f1bab5", borderRadius: 4 }}>
+              <div style={{ marginTop: 12, padding: 12, backgroundColor: "var(--rc-status-error-surface)", color: "var(--rc-status-error)", border: "1px solid var(--rc-status-error-border)", borderRadius: 4 }}>
                 <WarningRegular style={{ marginRight: 8, marginTop: 2 }} />
                 {error}
               </div>

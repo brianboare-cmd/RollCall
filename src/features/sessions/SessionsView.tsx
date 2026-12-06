@@ -1,73 +1,100 @@
 import { useState, useMemo, useCallback, useEffect } from "react";
-import { Button, Input, Select } from "@fluentui/react-components";
-import { SearchRegular } from "@fluentui/react-icons";
+import { Button, Field, Input } from "@fluentui/react-components";
+import { ArrowLeftRegular, PeopleRegular } from "@fluentui/react-icons";
+import type { Section } from "../sections/sectionService";
 import SessionTable from "./components/SessionTable";
 import SessionDialog from "./components/SessionDialog";
 import SessionConfirmDialog from "./components/SessionConfirmDialog";
 import ActiveSessionView from "./ActiveSessionView";
+import SessionResults from "./components/SessionResults";
 import { Session } from "./lib/sessionModel";
+import { getSessionAttendanceStats } from "./lib/attendanceService";
+import { newestSessionsFirst } from "./lib/sessionList";
 import {
   listSessions,
+  listSectionSessions,
   createSession,
   updateSession,
   deleteSession,
   changeSessionStatus,
+  startSectionSession,
+  type SessionSetup,
 } from "./lib/sessionService";
 import "./Sessions.css";
 
-export default function SessionsView() {
+interface Props {
+  sectionId?: string;
+  sectionName?: string;
+  sections?: Section[];
+  onBack?: () => void;
+  initialSessionId?: string;
+  createOnEntry?: boolean;
+  startOnEntry?: boolean;
+  onCloseCurrent?: () => void;
+  onOpenAttendees?: () => void;
+}
+
+export default function SessionsView({ sectionId, sectionName, sections, onBack, initialSessionId, createOnEntry = false, startOnEntry = false, onCloseCurrent, onOpenAttendees }: Props) {
   const [sessions, setSessions] = useState<Session[]>([]);
-  const [searchQuery, setSearchQuery] = useState("");
-  const [filterStatus, setFilterStatus] = useState("all");
-  const [showSessionDialog, setShowSessionDialog] = useState(false);
+  const [sessionSections, setSessionSections] = useState<Record<string, Section>>({});
+  const [filterDate, setFilterDate] = useState("");
+  const [filterTime, setFilterTime] = useState("");
+  const [checkinCounts, setCheckinCounts] = useState<Record<string, number | null>>({});
+  const [showSessionDialog, setShowSessionDialog] = useState(createOnEntry);
+  const [startOnSave, setStartOnSave] = useState(startOnEntry);
   const [showConfirmDialog, setShowConfirmDialog] = useState(false);
   const [editingSession, setEditingSession] = useState<Session | null>(null);
   const [confirmingSession, setConfirmingSession] = useState<Session | null>(null);
-  const [confirmAction, setConfirmAction] = useState<"complete" | "cancel">(
+  const [confirmAction, setConfirmAction] = useState<"complete" | "cancel" | "delete">(
     "complete"
   );
-  const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
+  const [activeSessionId, setActiveSessionId] = useState<string | null>(initialSessionId ?? null);
+  const [results, setResults] = useState<Session | null>(null);
+  const [starting, setStarting] = useState(false);
   const [page, setPage] = useState(1);
   const pageSize = 10;
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  useEffect(() => {
-    loadSessions();
-  }, []);
-
   const loadSessions = useCallback(async () => {
     try {
       setLoading(true);
       setError(null);
-      const data = await listSessions();
-      setSessions(data);
+      if (sections) {
+        const entries = await listSectionSessions(sections);
+        setSessionSections(Object.fromEntries(entries.map(({ session, section }) => [session.id, section])));
+        setSessions(entries.map(({ session }) => session));
+      } else {
+        setSessions(await listSessions(sectionId));
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to load sessions");
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [sectionId, sections]);
 
-  const filteredSessions = useMemo(() => {
-    return sessions.filter((s) => {
-      const matchesSearch =
-        s.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
-        s.id.toLowerCase().includes(searchQuery.toLowerCase()) ||
-        s.location.toLowerCase().includes(searchQuery.toLowerCase());
+  useEffect(() => { void loadSessions(); }, [loadSessions]);
 
-      const matchesFilter =
-        filterStatus === "all" || s.status === filterStatus;
-
-      return matchesSearch && matchesFilter;
-    });
-  }, [sessions, searchQuery, filterStatus]);
+  const filteredSessions = useMemo(() => sessions.filter((session) =>
+    (!filterDate || session.date === filterDate) &&
+    (!filterTime || session.startTime.slice(0, 5) === filterTime)
+  ).sort(newestSessionsFirst), [sessions, filterDate, filterTime]);
 
   const totalPages = Math.max(1, Math.ceil(filteredSessions.length / pageSize));
   const currentPageSessions = useMemo(() => {
     const start = (page - 1) * pageSize;
     return filteredSessions.slice(start, start + pageSize);
   }, [filteredSessions, page, pageSize]);
+
+  useEffect(() => {
+    let current = true;
+    setCheckinCounts({});
+    Promise.all(currentPageSessions.map(async ({ id }) => [
+      id, await getSessionAttendanceStats(id).then((stats) => stats.present, () => null),
+    ] as const)).then((counts) => { if (current) setCheckinCounts(Object.fromEntries(counts)); });
+    return () => { current = false; };
+  }, [currentPageSessions]);
 
   useMemo(() => {
     if (page > totalPages) {
@@ -87,18 +114,24 @@ export default function SessionsView() {
 
   const handleDelete = useCallback((session: Session) => {
     setConfirmingSession(session);
-    setConfirmAction("cancel");
+    setConfirmAction("delete");
     setShowConfirmDialog(true);
   }, []);
 
   const handleStart = useCallback(async (session: Session) => {
+    if (starting) return;
+    setStarting(true);
+    setError(null);
     try {
-      await changeSessionStatus(session.id, "In Progress");
-      await loadSessions();
+      if (sectionId || sessionSections[session.id]) await startSectionSession(session.id);
+      else await changeSessionStatus(session.id, "In Progress");
+      setActiveSessionId(session.id);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to start session");
+      setError(String(err));
+    } finally {
+      setStarting(false);
     }
-  }, []);
+  }, [starting, sectionId, sessionSections]);
 
   const handlePause = useCallback(async (session: Session) => {
     try {
@@ -107,7 +140,7 @@ export default function SessionsView() {
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to pause session");
     }
-  }, []);
+  }, [loadSessions]);
 
   const handleResume = useCallback(async (session: Session) => {
     try {
@@ -116,7 +149,7 @@ export default function SessionsView() {
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to resume session");
     }
-  }, []);
+  }, [loadSessions]);
 
   const handleComplete = useCallback((session: Session) => {
     setConfirmingSession(session);
@@ -130,48 +163,39 @@ export default function SessionsView() {
     setShowConfirmDialog(true);
   }, []);
 
-  const handleViewQr = useCallback((session: Session) => {
+  const handleOpenAttendance = useCallback((session: Session) => {
     setActiveSessionId(session.id);
   }, []);
 
   const handleCloseActiveSession = useCallback(() => {
     setActiveSessionId(null);
-  }, []);
+    onCloseCurrent?.();
+    void loadSessions();
+  }, [loadSessions, onCloseCurrent]);
 
-  const handleSave = useCallback(
-    async (session: Session) => {
-      if (editingSession) {
-        try {
-          const updated = await updateSession(session);
-          setSessions((prev) =>
-            prev.map((s) => (s.id === updated.id ? updated : s))
-          );
-          setShowSessionDialog(false);
-          setEditingSession(null);
-          setPage(1);
-        } catch (err) {
-          setError(err instanceof Error ? err.message : "Failed to update session");
-        }
-      } else {
-        try {
-          const created = await createSession(session);
-          setSessions((prev) => [...prev, created]);
-          setShowSessionDialog(false);
-          setPage(1);
-        } catch (err) {
-          setError(err instanceof Error ? err.message : "Failed to create session");
-        }
-      }
-    },
-    [editingSession]
-  );
+  function showCompletedAttendance(session: Session) {
+    setResults(session);
+    handleCloseActiveSession();
+  }
+
+  const handleSave = useCallback(async (session: Session, setup?: SessionSetup) => {
+    const saved = editingSession ? await updateSession(session, setup) : await createSession(session, sectionId, setup);
+    setSessions((previous) => editingSession
+      ? previous.map((item) => item.id === saved.id ? saved : item)
+      : [saved, ...previous]);
+    setPage(1);
+    if (!editingSession && startOnSave) await handleStart(saved);
+  }, [editingSession, sectionId, startOnSave, handleStart]);
 
   const handleConfirmAction = useCallback(async () => {
     if (confirmingSession) {
       try {
         if (confirmAction === "complete") {
-          await changeSessionStatus(confirmingSession.id, "Completed");
+          setResults(await changeSessionStatus(confirmingSession.id, "Completed"));
+          onCloseCurrent?.();
         } else if (confirmAction === "cancel") {
+          await changeSessionStatus(confirmingSession.id, "Cancelled");
+        } else {
           await deleteSession(confirmingSession.id);
         }
         setConfirmingSession(null);
@@ -182,22 +206,28 @@ export default function SessionsView() {
         setError(err instanceof Error ? err.message : "Failed to update session");
       }
     }
-  }, [confirmingSession, confirmAction]);
+  }, [confirmingSession, confirmAction, onCloseCurrent, loadSessions]);
+
+  if (results) return <SessionResults session={results} sectionName={sectionName ?? sessionSections[results.id]?.name} onBack={() => setResults(null)} />;
+
+  if (activeSessionId) return <ActiveSessionView sectionName={sectionName ?? sessionSections[activeSessionId]?.name} sessionId={activeSessionId}
+    onClose={handleCloseActiveSession} onCompleted={showCompletedAttendance} />;
 
   return (
     <div className="view sessions sessions-page">
       <div className="view-header">
+        {onBack && <Button className="desktop-crumb" appearance="subtle" icon={<ArrowLeftRegular />} onClick={onBack}>Back to dashboard</Button>}
         <h1 className="view-heading">Sessions</h1>
-        <p className="view-subtitle">Create and manage attendance sessions.</p>
+        <p className="view-subtitle">{sections ? "Attendance sessions across all sections." : "Create and manage attendance sessions."}</p>
       </div>
 
       {error && (
         <div
           style={{
-            backgroundColor: "#fdecea",
-            color: "#c42b29",
+            backgroundColor: "var(--rc-status-error-surface)",
+            color: "var(--rc-status-error)",
             padding: "12px 24px",
-            border: "1px solid #f1bab5",
+            border: "1px solid var(--rc-status-error-border)",
             borderRadius: "4px",
             marginBottom: "16px",
           }}
@@ -206,45 +236,32 @@ export default function SessionsView() {
         </div>
       )}
 
-      <div className="session-toolbar">
-        <div className="session-search">
-          <div className="search-wrapper">
-            <SearchRegular className="search-icon" />
-            <Input
-              value={searchQuery}
-              onChange={(_ev, data) => setSearchQuery(data.value ?? "")}
-              placeholder="Search by name, ID or email"
-              appearance="outline"
-            />
-          </div>
-          <div className="session-filter">
-            <Select
-              value={filterStatus}
-              onChange={(_ev, data) => setFilterStatus(data.value ?? "all")}
-              appearance="outline"
-            >
-              <option value="all">All sessions</option>
-              <option value="Scheduled">Scheduled</option>
-              <option value="In Progress">In Progress</option>
-              <option value="Paused">Paused</option>
-              <option value="Completed">Completed</option>
-              <option value="Cancelled">Cancelled</option>
-            </Select>
-          </div>
+      <div className="rc-sessions-toolbar">
+        <div className="rc-sessions-controls">
+          <Field label="Date"><Input type="date" value={filterDate} onChange={(_, data) => { setFilterDate(data.value); setPage(1); }} /></Field>
+          <Field label="Time"><Input type="time" value={filterTime} onChange={(_, data) => { setFilterTime(data.value); setPage(1); }} /></Field>
+          {(filterDate || filterTime) && <Button appearance="subtle" onClick={() => { setFilterDate(""); setFilterTime(""); setPage(1); }}>Clear filters</Button>}
         </div>
-        <Button
-          className="add-session-button"
-          icon={<span style={{ fontSize: 16 }}>+</span>}
-          appearance="primary"
-          onClick={handleAdd}
-          disabled={loading}
-        >
-          New Session
-        </Button>
+        <div className="rc-sessions-actions">
+          {onOpenAttendees && <Button appearance="outline" icon={<PeopleRegular />} onClick={onOpenAttendees}>Attendees</Button>}
+          {!sections && <Button
+            className="rc-sessions-add"
+            icon={<span style={{ fontSize: 16 }}>+</span>}
+            appearance="primary"
+            onClick={handleAdd}
+            disabled={loading}
+          >
+            New Session
+          </Button>}
+        </div>
       </div>
 
       <SessionTable
         sessions={currentPageSessions}
+        sectionNames={sessionSections}
+        checkinCounts={checkinCounts}
+        filtering={Boolean(filterDate || filterTime)}
+        starting={starting}
         onEdit={handleEdit}
         onDelete={handleDelete}
         onStart={handleStart}
@@ -252,7 +269,8 @@ export default function SessionsView() {
         onResume={handleResume}
         onComplete={handleComplete}
         onCancel={handleCancel}
-        onViewQr={handleViewQr}
+        onOpenAttendance={handleOpenAttendance}
+        onViewResults={setResults}
       />
 
       {filteredSessions.length > 0 && (
@@ -279,17 +297,21 @@ export default function SessionsView() {
         </div>
       )}
 
-      <SessionDialog
+      {showSessionDialog && <SessionDialog
         open={showSessionDialog}
         onOpenChange={(open) => {
           if (!open) {
             setShowSessionDialog(false);
+            setStartOnSave(false);
             setEditingSession(null);
           }
         }}
         session={editingSession}
+        sectionId={sectionId ?? (editingSession ? sessionSections[editingSession.id]?.id : undefined)}
+        sectionName={sectionName ?? (editingSession ? sessionSections[editingSession.id]?.name : undefined)}
+        startOnSave={startOnSave}
         onSave={handleSave}
-      />
+      />}
 
       <SessionConfirmDialog
         open={showConfirmDialog}
@@ -299,12 +321,6 @@ export default function SessionsView() {
         onConfirm={handleConfirmAction}
       />
 
-      {activeSessionId && (
-        <ActiveSessionView
-          sessionId={activeSessionId}
-          onClose={handleCloseActiveSession}
-        />
-      )}
     </div>
   );
 }

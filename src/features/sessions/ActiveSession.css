@@ -7,30 +7,30 @@
 .active-session-page .view-header {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  margin: 0 0 4px;
+  justify-content: flex-start;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin: 0 0 12px;
   width: 100%;
   box-sizing: border-box;
 }
 
 .active-session-page .view-heading {
-  flex: 1 1 auto;
-  min-width: 0;
+  font: var(--rc-type-display-small);
   margin: 0;
 }
 
 .active-session-page .view-subtitle {
   margin: 0;
-  color: #605e5c;
+  color: var(--rc-text-secondary);
   font-size: 14px;
 }
 
 .active-session-content {
-  display: flex;
-  flex-direction: column;
-  gap: 24px;
-  padding: 0 24px 24px 24px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
+  margin-top: 16px;
 }
 
 .qr-section {
@@ -52,8 +52,8 @@
 
 .attendance-section,
 .checkins-section {
-  background: #faf9f8;
-  border: 1px solid #d2d2d2;
+  background: var(--rc-surface-surface);
+  border: 1px solid var(--rc-border);
   border-radius: 4px;
   padding: 16px;
   width: 100%;
@@ -62,13 +62,13 @@
 .section-title {
   font-size: 16px;
   font-weight: 600;
-  color: #323130;
+  color: var(--rc-text-primary);
   margin: 0 0 8px 0;
 }
 
 .section-subtitle {
   font-size: 13px;
-  color: #605e5c;
+  color: var(--rc-text-secondary);
   margin: 0 0 12px 0;
 }
 
@@ -87,18 +87,16 @@
 .data-table th {
   text-align: left;
   font-weight: 600;
-  color: #605e5c;
+  color: var(--rc-text-secondary);
   padding: 8px 12px;
-  border-bottom: 1px solid #d2d2d2;
-  font-size: 12px;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
+  border-bottom: 1px solid var(--rc-border);
+  font-size: 13px;
 }
 
 .data-table td {
   padding: 10px 12px;
-  border-bottom: 1px solid #d2d2d2;
-  color: #323130;
+  border-bottom: 1px solid var(--rc-border);
+  color: var(--rc-text-primary);
 }
 
 .data-table tr:last-child td {
@@ -106,5 +104,62 @@
 }
 
 .data-table tr:hover td {
-  background: #f3f2f1;
+  background: var(--rc-surface-muted);
 }
+
+.attendance-location-fields {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 12px;
+  border: 0;
+  padding: 12px 0;
+  margin: 0;
+}
+
+.rollcall-qr, .rollcall-projection {
+  background: white;
+  color: #242424;
+  text-align: center;
+  display: grid;
+  justify-items: center;
+  align-content: center;
+  gap: 10px;
+  padding: 16px;
+}
+.rollcall-qr { border: 1px solid var(--rc-border); border-radius: 8px; }
+.rollcall-qr-image { display: block; width: min(100%, 248px); aspect-ratio: 1; }
+.rollcall-projection { position: fixed; z-index: 20; inset: 0; }
+.rollcall-projection h1 { font: 600 clamp(30px, 4vw, 52px)/1.12 var(--rc-font-display); margin: 0; }
+.rollcall-projection header p { margin: 6px 0 0; line-height: 1.35; font-size: 16px; }
+.rollcall-projection .rollcall-qr-image { width: min(62vh, 84vw, 680px); }
+.rollcall-qr-countdown { font-variant-numeric: tabular-nums; margin: 0; }
+
+.active-session-content .rollcall-qr { width: 100%; }
+.live-session-operator { display: grid; gap: 10px; align-content: start; min-width: 0; }
+.attendance-stats { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin: 12px 0; }
+.attendance-stats .stat-value { font: var(--rc-type-display-small); font-variant-numeric: tabular-nums; }
+.attendance-stats .stat-label { color: var(--rc-text-secondary); }
+
+@media (min-width: 1020px) {
+  .active-session-content { grid-template-columns: minmax(280px, 1fr) minmax(0, 1.45fr); align-items: start; }
+  .checkins-section { grid-column: 1 / -1; }
+}
+
+.session-venue-panel {
+  margin-block: 12px;
+  padding: 13px 15px;
+  background: var(--rc-surface-card);
+  border: 1px solid var(--rc-border-subtle);
+  border-radius: 7px;
+}
+.session-venue-panel h3 { margin: 0 0 8px; font: var(--rc-type-heading-small); }
+.session-venue-panel summary { cursor: pointer; font-weight: 600; }
+.session-venue-panel summary span { margin-inline-start: 8px; color: var(--rc-text-secondary); font: var(--rc-type-body-small); }
+.session-venue-panel form { margin-block-start: 10px; }
+.session-venue-note { margin: 4px 0 8px; color: var(--rc-text-secondary); font: var(--rc-type-body-small); }
+.session-venue-actions { margin-block-start: 12px; }
+.session-venue-load p { margin-top: 0; }
+.attendance-location-fields > .fui-Field { flex: 1 1 140px; min-width: 0; max-width: 215px; }
+
+

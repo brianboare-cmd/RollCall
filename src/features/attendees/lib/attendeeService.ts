@@ -43,7 +43,19 @@ export async function createAttendee(attendee: NewAttendee): Promise<Attendee> {
  * Update an existing attendee.
  */
 export async function updateAttendee(attendee: Attendee): Promise<Attendee> {
-  const row: DbAttendeeRow = await invoke("update_attendee", { attendee });
+  const row: DbAttendeeRow = await invoke("update_attendee", { attendee: {
+    id: attendee.id,
+    attendee_code: attendee.attendeeCode,
+    full_name: attendee.fullName,
+    email: attendee.email,
+    phone: attendee.phone || null,
+    organisation: attendee.organisation || null,
+    department: attendee.department || null,
+    status: attendee.status,
+    registration_date: attendee.registrationDate,
+    created_at: attendee.createdAt,
+    updated_at: attendee.updatedAt,
+  } });
   return mapDbAttendeeToAttendee(row);
 }
 
@@ -107,8 +119,8 @@ export interface ImportSummary {
  * Preview a CSV import without modifying the database.
  * Opens a file selection dialog, parses the CSV, and returns validation results.
  */
-export async function previewCsvImport(filePath: string): Promise<CsvImportPreview> {
-  return invoke("preview_csv_import", { file_path: filePath });
+export async function previewCsvImport(filePath: string, sectionId?: string): Promise<CsvImportPreview> {
+  return invoke("preview_csv_import", { filePath, sectionId });
 }
 
 /**
@@ -119,12 +131,14 @@ export async function previewCsvImport(filePath: string): Promise<CsvImportPrevi
 export async function confirmCsvImport(
   filePath: string,
   duplicateHandling: string,
-  updateIds: string[]
+  updateIds: string[],
+  sectionId?: string,
 ): Promise<ImportSummary> {
   return invoke("confirm_csv_import", {
-    file_path: filePath,
-    duplicate_handling: duplicateHandling,
-    update_ids: updateIds,
+    filePath,
+    duplicateHandling,
+    updateIds,
+    sectionId,
   });
 }
 
@@ -136,7 +150,7 @@ export async function confirmCsvImport(
 export async function exportAttendeesCsv(
   attendeeIds?: string[]
 ): Promise<string> {
-  return invoke("export_attendees_csv", { attendee_ids: attendeeIds });
+  return invoke("export_attendees_csv", { attendeeIds });
 }
 
 /**
@@ -199,7 +213,7 @@ export interface DeviceRegistrationRequest {
 export async function generateEnrollmentToken(
   attendeeId: string
 ): Promise<EnrollmentTokenResponse> {
-  return invoke("generate_enrollment_token_cmd", { attendee_id: attendeeId });
+  return invoke("generate_enrollment_token_cmd", { attendeeId });
 }
 
 /**
@@ -218,7 +232,7 @@ export async function revokeDevice(
   deviceId: string,
   reason?: string
 ): Promise<void> {
-  return invoke("revoke_device_cmd", { device_id: deviceId, reason });
+  return invoke("revoke_device_cmd", { deviceId, reason });
 }
 
 /**
@@ -229,7 +243,7 @@ export async function replaceDevice(
   request: DeviceRegistrationRequest
 ): Promise<DeviceRegistrationResponse> {
   return invoke("replace_device_cmd", {
-    old_device_id: oldDeviceId,
+    oldDeviceId,
     request,
   });
 }

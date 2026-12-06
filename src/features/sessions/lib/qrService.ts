@@ -59,7 +59,7 @@ export async function getActiveSession(): Promise<Session | null> {
 export async function getQrChallenge(
   sessionId: string
 ): Promise<QrChallengeResponse> {
-  return invoke("get_qr_challenge", { session_id: sessionId });
+  return invoke("get_qr_challenge", { sessionId });
 }
 
 /**
@@ -68,7 +68,7 @@ export async function getQrChallenge(
 export async function getQrChallengeExpiry(
   sessionId: string
 ): Promise<QrChallengeExpiryResponse> {
-  return invoke("get_qr_challenge_expiry", { session_id: sessionId });
+  return invoke("get_qr_challenge_expiry", { sessionId });
 }
 
 /**
@@ -77,5 +77,5 @@ export async function getQrChallengeExpiry(
 export async function invalidateQrChallenge(
   sessionId: string
 ): Promise<QrChallengeInvalidationResponse> {
-  return invoke("invalidate_qr_challenge", { session_id: sessionId });
+  return invoke("invalidate_qr_challenge", { sessionId });
 }
