@@ -63,7 +63,7 @@ export default function Shell(appearanceProps: AppearanceProps) {
     const data = await refresh();
     if (!data) return;
     setSetup(null);
-    openSection(id, undefined, setup === "section" ? "first-session" : "sessions");
+    openSection(id, undefined, setup === "section" ? "first-session" : "attendees");
   }
 
   function selectNav(id: NavItemId) {
@@ -123,7 +123,7 @@ export default function Shell(appearanceProps: AppearanceProps) {
           : activeNav === "dashboard" ? <DashboardView sections={sections} onOpen={openSection} onNew={() => setForm("new")}
               onSelectSessions={() => selectNav("sessions")} onSelectReports={() => selectNav("reports")} />
           : <SectionDirectory sections={sections} onOpen={openSection}
-              onNew={() => setForm("new")} onEdit={setForm}
+              onNew={() => setForm("new")} onOpenRoster={(id) => openSection(id, undefined, "attendees")} onEdit={setForm}
               onDeleted={(id) => setSections((current) => current?.filter((section) => section.id !== id) ?? null)} />}
       </main>
     </div>,

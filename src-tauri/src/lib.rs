@@ -554,6 +554,8 @@ pub fn run() {
             delete_section,
             list_section_attendees,
             register_section_attendee,
+            add_existing_section_attendee,
+            remove_section_attendee,
             get_attendee,
             create_attendee,
             update_attendee,
@@ -731,6 +733,35 @@ fn register_section_attendee(app_handle: AppHandle, section_id: String, mut atte
             err.to_string()
         }
     })
+}
+
+#[tauri::command]
+fn add_existing_section_attendee(app_handle: AppHandle, section_id: String, attendee_id: String) -> Result<(), String> {
+    let mut repo = AttendeeRepository::new(&app_handle).map_err(|err| err.to_string())?;
+    let mut attendee = repo.get_attendee(&attendee_id).map_err(|err| err.to_string())?
+        .ok_or_else(|| "This attendee no longer exists.".to_string())?;
+    if let Some(fields) = database::sections::registration_fields(&repo.conn, &section_id)
+        .map_err(|err| err.to_string())?
+    {
+        // Apply the section's validation to a local copy only.
+        database::sections::apply_registration_fields(&mut attendee, &fields)?;
+    }
+    repo.conn.execute(
+        "INSERT INTO section_attendees (section_id, attendee_id) VALUES (?1, ?2)
+         ON CONFLICT(section_id, attendee_id) DO NOTHING",
+        rusqlite::params![section_id, attendee_id],
+    ).map_err(|err| err.to_string())?;
+    Ok(())
+}
+
+#[tauri::command]
+fn remove_section_attendee(app_handle: AppHandle, section_id: String, attendee_id: String) -> Result<(), String> {
+    let conn = open_db(&app_handle).map_err(|err| err.to_string())?;
+    conn.execute(
+        "DELETE FROM section_attendees WHERE section_id = ?1 AND attendee_id = ?2",
+        rusqlite::params![section_id, attendee_id],
+    ).map_err(|err| err.to_string())?;
+    Ok(())
 }
 
 #[tauri::command]

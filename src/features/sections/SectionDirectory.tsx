@@ -10,11 +10,12 @@ interface Props {
   sections: Section[];
   onOpen: (id: string, sessionId?: string) => void;
   onNew: () => void;
+  onOpenRoster: (id: string) => void;
   onEdit: (section: Section) => void;
   onDeleted: (id: string) => void;
 }
 
-export default function SectionDirectory({ sections, onOpen, onNew, onEdit, onDeleted }: Props) {
+export default function SectionDirectory({ sections, onOpen, onNew, onOpenRoster, onEdit, onDeleted }: Props) {
   const [search, setSearch] = useState("");
   const [pendingDelete, setPendingDelete] = useState<Section>();
   const [deleting, setDeleting] = useState(false);
@@ -62,6 +63,7 @@ export default function SectionDirectory({ sections, onOpen, onNew, onEdit, onDe
                 <td>{section.active_session_status ? <span className={section.active_session_status === "In Progress" ? "desktop-status desktop-status-live" : "desktop-status"}>{section.active_session_status}</span> : "No active session"}</td>
                 <td><Menu><MenuTrigger disableButtonEnhancement><Button appearance="subtle" icon={<MoreHorizontalRegular />} aria-label={`Actions for ${section.name}`} /></MenuTrigger>
                   <MenuPopover><MenuList>
+                    <MenuItem onClick={() => onOpenRoster(section.id)}>Manage attendees</MenuItem>
                     <MenuItem onClick={() => onEdit(section)}>Edit section</MenuItem>
                     <MenuItem icon={<DeleteRegular />} onClick={() => {
                       setDeleteError("");

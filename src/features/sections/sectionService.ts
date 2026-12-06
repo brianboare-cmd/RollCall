@@ -44,6 +44,14 @@ export async function listRoster(sectionId: string): Promise<RosterEntry[]> {
   return rows.map((row) => ({ attendee: mapDbAttendeeToAttendee(row.attendee), enrolled: row.enrolled }));
 }
 
+export function addExistingAttendee(sectionId: string, attendeeId: string) {
+  return invoke<void>("add_existing_section_attendee", { sectionId, attendeeId });
+}
+
+export function removeSectionAttendee(sectionId: string, attendeeId: string) {
+  return invoke<void>("remove_section_attendee", { sectionId, attendeeId });
+}
+
 export async function registerAttendee(sectionId: string, attendee: Attendee) {
   await invoke("register_section_attendee", {
     sectionId,

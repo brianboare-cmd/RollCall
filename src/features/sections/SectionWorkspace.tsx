@@ -1,16 +1,16 @@
 import { useCallback, useEffect, useState } from "react";
-import { Button, Input, Menu, MenuItem, MenuList, MenuPopover, MenuTrigger, Select } from "@fluentui/react-components";
+import { Button, Dialog, DialogActions, DialogBody, DialogContent, DialogSurface, DialogTitle, Field, Input, Menu, MenuItem, MenuList, MenuPopover, MenuTrigger, Select } from "@fluentui/react-components";
 import { AddRegular, ArrowLeftRegular, DocumentRegular, MoreHorizontalRegular, SearchRegular } from "@fluentui/react-icons";
 import AttendeeProfile from "./AttendeeProfile";
 import AttendeeDialog from "../attendees/components/AttendeeDialog";
 import CsvImportDialog from "../attendees/components/CsvImportDialog";
 import DeviceDialog from "../attendees/components/DeviceDialog";
-import { updateAttendee } from "../attendees/lib/attendeeService";
+import { listAttendees, updateAttendee } from "../attendees/lib/attendeeService";
 import type { Attendee } from "../attendees/lib/attendeeModel";
 import SessionsView from "../sessions/SessionsView";
-import { listRoster, registerAttendee, type RosterEntry, type Section } from "./sectionService";
+import { addExistingAttendee, listRoster, registerAttendee, removeSectionAttendee, type RosterEntry, type Section } from "./sectionService";
 
-export type SectionEntry = "sessions" | "new-session" | "first-session";
+export type SectionEntry = "sessions" | "new-session" | "first-session" | "attendees";
 
 interface Props {
   section: Section;
@@ -21,8 +21,8 @@ interface Props {
 }
 
 export default function SectionWorkspace({ section, liveId, entryTab, onBack, onRosterChange }: Props) {
-  const [showAttendees, setShowAttendees] = useState(false);
-  const [sessionEntry, setSessionEntry] = useState(entryTab);
+  const [showAttendees, setShowAttendees] = useState(entryTab === "attendees");
+  const [sessionEntry, setSessionEntry] = useState(entryTab === "attendees" ? "sessions" : entryTab);
   const [resumeId, setResumeId] = useState(liveId);
   const [roster, setRoster] = useState<RosterEntry[] | null>(null);
   const [query, setQuery] = useState("");
@@ -34,6 +34,11 @@ export default function SectionWorkspace({ section, liveId, entryTab, onBack, on
   const [device, setDevice] = useState<Attendee | null>(null);
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
+  const [membership, setMembership] = useState<"add" | Attendee>();
+  const [available, setAvailable] = useState<Attendee[] | null>(null);
+  const [selectedId, setSelectedId] = useState("");
+  const [membershipBusy, setMembershipBusy] = useState(false);
+  const [membershipError, setMembershipError] = useState("");
   const sectionId = section.id;
 
   const refresh = useCallback(async () => {
@@ -62,6 +67,45 @@ export default function SectionWorkspace({ section, liveId, entryTab, onBack, on
     onRosterChange();
   }
 
+  async function openExisting() {
+    setMembershipError("");
+    setSelectedId("");
+    setAvailable(null);
+    setMembership("add");
+    setMembershipBusy(true);
+    try {
+      const [people, currentRoster] = await Promise.all([listAttendees(), listRoster(sectionId)]);
+      const members = new Set(currentRoster.map(({ attendee }) => attendee.id));
+      setAvailable(people.filter((person) => !members.has(person.id)));
+    } catch (reason) {
+      setMembershipError(String(reason));
+    } finally {
+      setMembershipBusy(false);
+    }
+  }
+
+  async function saveMembership() {
+    if (!membership || membershipBusy || (membership === "add" && !selectedId)) return;
+    setMembershipBusy(true);
+    setMembershipError("");
+    try {
+      if (membership === "add") {
+        await addExistingAttendee(sectionId, selectedId);
+        setMessage("Attendee added to this section.");
+      } else {
+        await removeSectionAttendee(sectionId, membership.id);
+        setMessage(`${membership.fullName} removed from this section.`);
+      }
+      setMembership(undefined);
+      await refresh();
+      onRosterChange();
+    } catch (reason) {
+      setMembershipError(String(reason));
+    } finally {
+      setMembershipBusy(false);
+    }
+  }
+
   return (
     <>
       <Button className="desktop-crumb" appearance="subtle" icon={<ArrowLeftRegular />} onClick={onBack}>
@@ -87,6 +131,7 @@ export default function SectionWorkspace({ section, liveId, entryTab, onBack, on
             </Select>
             <div className="desktop-command-actions">
               <Button appearance="outline" icon={<DocumentRegular />} onClick={() => setOpenImport(true)}>Import CSV</Button>
+              <Button appearance="outline" onClick={() => void openExisting()}>Add existing</Button>
               <Button appearance="primary" icon={<AddRegular />} onClick={() => setEdit(null)}>Add attendee</Button>
             </div>
           </div>
@@ -107,7 +152,8 @@ export default function SectionWorkspace({ section, liveId, entryTab, onBack, on
                     <td>{enrolled ? "Enrolled" : "Not enrolled"}</td>
                     <td><Menu><MenuTrigger disableButtonEnhancement><Button appearance="subtle" icon={<MoreHorizontalRegular />} aria-label={`Actions for ${attendee.fullName}`} /></MenuTrigger>
                       <MenuPopover><MenuList><MenuItem onClick={() => setEdit(attendee)}>Edit attendee</MenuItem>
-                        <MenuItem onClick={() => setDevice(attendee)}>Manage device</MenuItem></MenuList></MenuPopover>
+                        <MenuItem onClick={() => setDevice(attendee)}>Manage device</MenuItem>
+                        <MenuItem onClick={() => { setMembershipError(""); setMembership(attendee); }}>Remove from section</MenuItem></MenuList></MenuPopover>
                     </Menu></td>
                   </tr>
                 ))}
@@ -120,6 +166,32 @@ export default function SectionWorkspace({ section, liveId, entryTab, onBack, on
           </div>
         </>
       )}
+      <Dialog open={membership !== undefined} onOpenChange={(_, data) => {
+        if (!data.open && !membershipBusy) setMembership(undefined);
+      }}>
+        <DialogSurface>
+          <DialogBody>
+            <DialogTitle>{membership === "add" ? "Add existing attendee" : "Remove attendee from section?"}</DialogTitle>
+            <DialogContent>
+              {membership === "add" ? (
+                available?.length ? <Field label="Attendee">
+                  <Select value={selectedId} onChange={(_, data) => setSelectedId(data.value)} disabled={membershipBusy}>
+                    <option value="">Select an attendee</option>
+                    {available.map((person) => <option key={person.id} value={person.id}>{person.fullName} ({person.attendeeCode})</option>)}
+                  </Select>
+                </Field> : <p>{membershipBusy ? "Loading attendees…" : available ? "Everyone is already in this section, or there are no existing attendees." : ""}</p>
+              ) : membership && <p>Remove <strong>{membership.fullName}</strong> from {section.name}? Their attendee record and session history are kept.</p>}
+              {membershipError && <p role="alert">{membershipError}</p>}
+            </DialogContent>
+            <DialogActions>
+              <Button disabled={membershipBusy} onClick={() => setMembership(undefined)}>Cancel</Button>
+              <Button appearance="primary" disabled={membershipBusy || (membership === "add" && !selectedId)} onClick={() => void saveMembership()}>
+                {membership === "add" ? "Add to section" : "Remove from section"}
+              </Button>
+            </DialogActions>
+          </DialogBody>
+        </DialogSurface>
+      </Dialog>
       {profile && <AttendeeProfile person={profile} section={section} onClose={() => setProfileId(undefined)}
         onEdit={() => { setProfileId(undefined); setEdit(profile.attendee); }}
         onDevices={() => { setProfileId(undefined); setDevice(profile.attendee); }} />}
